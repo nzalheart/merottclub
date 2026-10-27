@@ -4,6 +4,9 @@ use App\Http\Controllers\MembershipApplicationController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PublicRankingController;
 use App\Http\Controllers\RankedMatchController;
+use App\Http\Controllers\TournamentController;
+use App\Http\Controllers\TournamentEventController;
+use App\Http\Controllers\TournamentMatchController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [PublicRankingController::class, 'index'])->name('leaderboard');
@@ -27,7 +30,26 @@ Route::middleware('auth')->group(function () {
     Route::post('/matches/challenges/{challenge}/accept-score', [RankedMatchController::class, 'acceptScore'])->name('matches.challenge.accept-score');
     Route::post('/matches/challenges/{challenge}/decline', [RankedMatchController::class, 'decline'])->name('matches.challenge.decline');
     Route::post('/matches/challenges/{challenge}/cancel', [RankedMatchController::class, 'cancel'])->name('matches.challenge.cancel');
+
+    Route::get('/tournaments/create', [TournamentController::class, 'create'])->name('tournaments.create');
+    Route::post('/tournaments', [TournamentController::class, 'store'])->name('tournaments.store');
+    Route::post('/tournaments/{tournament}/join', [TournamentController::class, 'join'])->name('tournaments.join');
+    Route::post('/tournaments/{tournament}/participants', [TournamentController::class, 'addParticipant'])->name('tournaments.participants.add');
+    Route::delete('/tournaments/{tournament}/participants/{user}', [TournamentController::class, 'removeParticipant'])->name('tournaments.participants.remove');
+
+    Route::post('/tournaments/{tournament}/events', [TournamentEventController::class, 'store'])->name('tournaments.events.store');
+    Route::post('/tournaments/{tournament}/events/{event}/participants', [TournamentEventController::class, 'addParticipants'])->name('tournaments.events.participants.add');
+    Route::delete('/tournaments/{tournament}/events/{event}/participants/{user}', [TournamentEventController::class, 'removeParticipant'])->name('tournaments.events.participants.remove');
+    Route::post('/tournaments/{tournament}/events/{event}/tiesheet', [TournamentEventController::class, 'saveTieSheet'])->name('tournaments.events.tiesheet');
+    Route::post('/tournaments/{tournament}/events/{event}/randomize-pools', [TournamentEventController::class, 'randomizePools'])->name('tournaments.events.randomize-pools');
+    Route::post('/tournaments/{tournament}/events/{event}/randomize-bracket', [TournamentEventController::class, 'randomizeBracket'])->name('tournaments.events.randomize-bracket');
+    Route::post('/tournaments/{tournament}/events/{event}/start', [TournamentEventController::class, 'start'])->name('tournaments.events.start');
+    Route::post('/tournaments/{tournament}/events/{event}/matches/{match}/scores', [TournamentMatchController::class, 'saveScores'])->name('tournaments.matches.scores');
 });
+Route::get('/tournaments', [TournamentController::class, 'index'])->name('tournaments.index');
+Route::get('/tournaments/{tournament}', [TournamentController::class, 'show'])->name('tournaments.show');
+Route::get('/tournaments/{tournament}/events/{event}', [TournamentEventController::class, 'show'])->name('tournaments.events.show');
+Route::get('/tournaments/{tournament}/events/{event}/matches/{match}', [TournamentMatchController::class, 'show'])->name('tournaments.matches.show');
 Route::get('/matches', [PublicRankingController::class, 'matches'])->name('matches');
 Route::get('/player/{user}', [PublicRankingController::class, 'playerProfile'])->name('player.profile');
 Route::get('/head-to-head', [PublicRankingController::class, 'headToHead'])->name('head-to-head');

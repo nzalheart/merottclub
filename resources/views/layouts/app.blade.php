@@ -157,6 +157,9 @@
                             @endif
                         </a>
                     @endauth
+                    <a href="{{ route('tournaments.index') }}" class="px-4 py-2 rounded-xl text-sm font-medium transition {{ request()->routeIs('tournaments.*') ? 'nav-link-active' : 'nav-link-idle' }}">
+                        Tournaments
+                    </a>
                     <a href="{{ route('head-to-head') }}" class="px-4 py-2 rounded-xl text-sm font-medium transition {{ request()->routeIs('head-to-head') ? 'nav-link-active' : 'nav-link-idle' }}">
                         Head-to-Head
                     </a>
@@ -242,6 +245,11 @@
                 <a href="{{ route('matches') }}" class="flex flex-col items-center gap-1 p-2 rounded-xl text-xs font-medium transition {{ request()->routeIs('matches') ? 'text-secondary font-semibold' : 'text-muted hover:text-ink' }}">
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
                     <span>Scores</span>
+                </a>
+
+                <a href="{{ route('tournaments.index') }}" class="flex flex-col items-center gap-1 p-2 rounded-xl text-xs font-medium transition {{ request()->routeIs('tournaments.*') ? 'text-secondary font-semibold' : 'text-muted hover:text-ink' }}">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
+                    <span>Events</span>
                 </a>
 
                 <a href="{{ route('head-to-head') }}" class="flex flex-col items-center gap-1 p-2 rounded-xl text-xs font-medium transition {{ request()->routeIs('head-to-head') ? 'text-secondary font-semibold' : 'text-muted hover:text-ink' }}">

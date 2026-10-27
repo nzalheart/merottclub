@@ -131,4 +131,9 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
     {
         return $this->hasMany(PlayerRanking::class, 'user_id');
     }
+
+    public function createdTournaments(): HasMany
+    {
+        return $this->hasMany(Tournament::class, 'creator_id');
+    }
 }
