@@ -59,6 +59,7 @@ class PublicRankingController extends Controller
             }
 
             $rankings = $query
+                ->orderByRaw('CASE WHEN matches_played > 0 THEN 0 ELSE 1 END')
                 ->orderBy('elo_rating', 'desc')
                 ->paginate(40)
                 ->withQueryString();

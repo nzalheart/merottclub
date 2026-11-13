@@ -28,7 +28,9 @@ class RankingList extends Model
 
     public function rankings(): HasMany
     {
-        return $this->hasMany(PlayerRanking::class)->orderBy('elo_rating', 'desc');
+        return $this->hasMany(PlayerRanking::class)
+            ->orderByRaw('CASE WHEN matches_played > 0 THEN 0 ELSE 1 END')
+            ->orderBy('elo_rating', 'desc');
     }
 
     public function matches(): HasMany
