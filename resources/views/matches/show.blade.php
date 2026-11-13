@@ -12,7 +12,7 @@
     $setsToWin = $list?->getMaxSetsToWin() ?? 2;
     $sideOne = $challenge->sideMatrixLabel(1);
     $sideTwo = $challenge->sideMatrixLabel(2);
-    $canAcceptScore = $me && $validScores && ! $challenge->participantAcceptedScore($me);
+    $canAcceptScore = $me && $challenge->needsActionFrom((int) auth()->id());
 @endphp
 
 <div class="space-y-4 lg:space-y-6">
@@ -49,9 +49,13 @@
         <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 text-sm">
                 <span class="text-[10px] uppercase tracking-wider text-muted font-semibold">Referee</span>
-                <a href="{{ route('player.profile', $challenge->referee_id) }}" class="ml-2 font-semibold text-ink hover:text-secondary">
-                    {{ $challenge->referee?->publicName() }}
-                </a>
+                <span class="ml-2 inline-flex">
+                    @if($challenge->referee)
+                        <x-player-name :user="$challenge->referee" size="sm" class="font-semibold text-ink" />
+                    @else
+                        <span class="font-semibold text-ink">{{ $challenge->refereeLabel() }}</span>
+                    @endif
+                </span>
             </div>
             @if($challenge->isOpen())
                 <form method="POST" action="{{ route('matches.challenge.cancel', $challenge) }}" class="shrink-0" onsubmit="return confirm('Cancel this match? It will not be added to the rankings.')">
@@ -108,7 +112,7 @@
             @elseif($me && $challenge->participantAcceptedScore($me))
                 <p class="text-[11px] text-secondary font-medium">You accepted this score. If the scores change, you will need to accept again.</p>
             @elseif(! $me)
-                <p class="text-[11px] text-muted">You can enter scores. Only the players and the referee can accept them.</p>
+                <p class="text-[11px] text-muted">You can enter scores. Only the players{{ $challenge->hasReferee() ? ' and the referee' : '' }} can accept them.</p>
             @endif
 
             @if($canAcceptScore)

@@ -92,4 +92,44 @@ class LeaderboardSearchTest extends TestCase
         $response->assertSee('Bob Chen');
         $response->assertDontSee('Cara Lee');
     }
+
+    public function test_leaderboard_lists_players_who_have_played_above_unplayed_players(): void
+    {
+        $list = RankingList::create([
+            'title' => 'Order Singles',
+            'description' => 'Played-first ordering',
+            'type' => 'singles',
+            'format' => 'best_of_3',
+            'initial_elo' => 1200,
+            'k_factor' => 32,
+            'is_active' => true,
+        ]);
+
+        $playedLow = User::factory()->member()->create(['name' => 'Played Low']);
+        $unplayedHigh = User::factory()->member()->create(['name' => 'Unplayed High']);
+
+        $lowRanking = PlayerRanking::findOrCreateIndividual($list, $playedLow->id);
+        $highRanking = PlayerRanking::findOrCreateIndividual($list, $unplayedHigh->id);
+
+        $lowRanking->update([
+            'elo_rating' => 1150,
+            'matches_played' => 3,
+            'wins' => 1,
+            'losses' => 2,
+        ]);
+        $highRanking->update([
+            'elo_rating' => 1200,
+            'matches_played' => 0,
+        ]);
+
+        $response = $this->get(route('leaderboard', ['list_id' => $list->id]));
+        $response->assertOk();
+
+        $html = $response->getContent();
+        $this->assertLessThan(
+            strpos($html, 'Unplayed High'),
+            strpos($html, 'Played Low'),
+            'Players with matches should appear above players who have not played yet.'
+        );
+    }
 }

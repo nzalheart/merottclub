@@ -24,13 +24,14 @@ class RankedMatchController extends Controller
 
         $opponent = null;
         if ($request->filled('opponent')) {
-            $opponent = User::query()->where('status', 'active')->find($request->query('opponent'));
+            $opponent = User::query()->activePlayers()->find($request->query('opponent'));
             if ($opponent && $opponent->is($request->user())) {
                 $opponent = null;
             }
         }
 
-        $members = User::query()->where('status', 'active')->orderBy('name')->get();
+        $members = User::query()->activePlayers()->orderBy('name')->get();
+        $referees = User::query()->activeReferees()->orderBy('name')->get();
         $elos = $list
             ? PlayerRanking::query()
                 ->where('ranking_list_id', $list->id)
@@ -38,7 +39,7 @@ class RankedMatchController extends Controller
                 ->pluck('elo_rating', 'user_id')
             : collect();
 
-        return view('matches.start', compact('lists', 'list', 'opponent', 'members', 'elos'));
+        return view('matches.start', compact('lists', 'list', 'opponent', 'members', 'referees', 'elos'));
     }
 
     public function store(Request $request): RedirectResponse
@@ -50,7 +51,7 @@ class RankedMatchController extends Controller
         $rules = [
             'ranking_list_id' => ['required', 'integer'],
             'opponent_id' => ['required', 'integer', 'exists:users,id'],
-            'referee_id' => ['required', 'integer', 'exists:users,id'],
+            'referee_id' => ['nullable', 'integer', 'exists:users,id'],
             'partner_id' => ['nullable', 'integer', 'exists:users,id'],
             'opponent_partner_id' => ['nullable', 'integer', 'exists:users,id'],
         ];
@@ -73,14 +74,18 @@ class RankedMatchController extends Controller
                 $request->user(),
                 $list,
                 (int) $data['opponent_id'],
-                (int) $data['referee_id'],
+                isset($data['referee_id']) ? (int) $data['referee_id'] : null,
                 isset($data['partner_id']) ? (int) $data['partner_id'] : null,
                 isset($data['opponent_partner_id']) ? (int) $data['opponent_partner_id'] : null,
             );
 
+            $status = $challenge->hasReferee()
+                ? 'Match started. The opponent and the referee can see it after they refresh. Anyone can enter the scores. Updates are not live yet.'
+                : 'Match started without a referee. The players can see it after they refresh. Anyone can enter the scores. The match is recorded when one player from each side accepts the score. Updates are not live yet.';
+
             return redirect()
                 ->route('matches.challenge', $challenge)
-                ->with('status', 'Match started. The opponent and the referee can see it after they refresh. Anyone can enter the scores. Updates are not live yet.');
+                ->with('status', $status);
         });
     }
 
@@ -133,7 +138,7 @@ class RankedMatchController extends Controller
             if ($challenge->status === MatchChallenge::STATUS_COMPLETED) {
                 $message = 'Everyone accepted the score. The match is now on the rankings.';
             } elseif ($accepting) {
-                $message = 'You accepted the score. It is added to the rankings only after every participant accepts. Ask the others to refresh this page.';
+                $message = 'You accepted the score. It is added after one player from each side accepts, and the referee too if there is one. Ask the others to refresh this page.';
             } else {
                 $message = 'Scores saved. Changing them clears previous score acceptances. Ask the others to refresh this page.';
             }
@@ -149,12 +154,16 @@ class RankedMatchController extends Controller
         return $this->attempt(function () use ($request, $challenge) {
             $challenge = $this->matches->acceptScore($challenge, $request->user());
 
-            return redirect()
-                ->route('matches.challenge', $challenge)
-                ->with('status', $this->statusAfter(
-                    $challenge,
-                    'You accepted the score. It is added to the rankings only after every participant accepts. Ask the others to refresh this page.'
-                ));
+            $status = $this->statusAfter(
+                $challenge,
+                'You accepted the score. It is added after one player from each side accepts, and the referee too if there is one. Ask the others to refresh this page.'
+            );
+
+            $redirect = $request->input('return_to') === 'requests'
+                ? redirect()->route('matches.requests')
+                : redirect()->route('matches.challenge', $challenge);
+
+            return $redirect->with('status', $status);
         });
     }
 

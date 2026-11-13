@@ -19,6 +19,8 @@ class MatchChallenge extends Model
 
     public const STATUS_CANCELLED = 'cancelled';
 
+    public const WITHOUT_REFEREE_LABEL = 'Without referee - Mutual consent';
+
     protected $fillable = [
         'ranking_list_id',
         'match_type',
@@ -58,6 +60,16 @@ class MatchChallenge extends Model
     public function referee(): BelongsTo
     {
         return $this->belongsTo(User::class, 'referee_id');
+    }
+
+    public function hasReferee(): bool
+    {
+        return $this->referee_id !== null;
+    }
+
+    public function refereeLabel(): string
+    {
+        return $this->referee?->publicName() ?? self::WITHOUT_REFEREE_LABEL;
     }
 
     public function matchRecord(): BelongsTo
@@ -142,7 +154,7 @@ class MatchChallenge extends Model
     }
 
     /**
-     * @return array{name: string, nickname: ?string, title: string}
+     * @return array{name: string, nickname: ?string, title: string, avatars: list<array{url: ?string, initials: string, name: string}>}
      */
     public function sideMatrixLabel(int $side): array
     {
@@ -155,11 +167,20 @@ class MatchChallenge extends Model
             ->filter()
             ->map(fn (string $nick) => '@'.$nick)
             ->implode(' / ');
+        $avatars = $players
+            ->map(fn (MatchChallengeParticipant $participant): array => $participant->user?->avatarPayload() ?? [
+                'url' => null,
+                'initials' => '?',
+                'name' => 'Player',
+            ])
+            ->values()
+            ->all();
 
         return [
             'name' => $name !== '' ? $name : 'Side '.$side,
             'nickname' => $nickname !== '' ? $nickname : null,
             'title' => $name !== '' ? $name : 'Side '.$side,
+            'avatars' => $avatars,
         ];
     }
 
@@ -246,10 +267,36 @@ class MatchChallenge extends Model
         return $this->hasValidScores() && $this->wasLastEditedBy((int) $participant->user_id);
     }
 
+    public function sideHasAcceptedScore(?int $side): bool
+    {
+        if ($side === null) {
+            return false;
+        }
+
+        return $this->participants
+            ->where('side', $side)
+            ->contains(fn (MatchChallengeParticipant $participant) => $this->participantAcceptedScore($participant));
+    }
+
     public function allAcceptedScore(): bool
     {
-        return $this->participants->isNotEmpty()
-            && $this->participants->every(fn (MatchChallengeParticipant $participant) => $this->participantAcceptedScore($participant));
+        $sides = $this->participants->filter(fn (MatchChallengeParticipant $participant) => $participant->side !== null)->groupBy('side');
+
+        if ($sides->count() < 2) {
+            return false;
+        }
+
+        $eachSideAccepted = $sides->every(
+            fn ($players) => $players->contains(fn (MatchChallengeParticipant $participant) => $this->participantAcceptedScore($participant))
+        );
+
+        if (! $eachSideAccepted) {
+            return false;
+        }
+
+        return $this->participants
+            ->where('role', MatchChallengeParticipant::ROLE_REFEREE)
+            ->every(fn (MatchChallengeParticipant $participant) => $this->participantAcceptedScore($participant));
     }
 
     public function readyToFinalize(): bool
@@ -277,7 +324,15 @@ class MatchChallenge extends Model
             return false;
         }
 
-        return $this->hasValidScores() && ! $this->participantAcceptedScore($participant);
+        if (! $this->hasValidScores() || $this->participantAcceptedScore($participant)) {
+            return false;
+        }
+
+        if ($participant->role === MatchChallengeParticipant::ROLE_REFEREE) {
+            return true;
+        }
+
+        return ! $this->sideHasAcceptedScore($participant->side);
     }
 
     protected function openPhaseLabel(): string

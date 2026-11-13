@@ -59,6 +59,7 @@ class PublicRankingController extends Controller
             }
 
             $rankings = $query
+                ->orderByRaw('CASE WHEN matches_played > 0 THEN 0 ELSE 1 END')
                 ->orderBy('elo_rating', 'desc')
                 ->paginate(40)
                 ->withQueryString();
@@ -183,7 +184,7 @@ class PublicRankingController extends Controller
                 $query->whereHas('side1Ranking', fn ($q) => $q->where('user_id', $player2->id))
                       ->whereHas('side2Ranking', fn ($q) => $q->where('user_id', $player1->id));
             })
-            ->with(['rankingList', 'side1Ranking.user', 'side2Ranking.user', 'sets'])
+            ->with(['rankingList', 'side1Ranking.user', 'side1Ranking.player2', 'side2Ranking.user', 'side2Ranking.player2', 'sets'])
             ->orderBy('played_at', 'desc')
             ->get();
 
