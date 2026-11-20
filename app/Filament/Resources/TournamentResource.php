@@ -1,0 +1,148 @@
+<?php
+
+namespace App\Filament\Resources;
+
+use App\Filament\Resources\TournamentResource\Pages;
+use App\Models\Tournament;
+use App\Models\User;
+use Filament\Forms;
+use Filament\Forms\Form;
+use Filament\Resources\Resource;
+use Filament\Tables;
+use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
+
+class TournamentResource extends Resource
+{
+    protected static ?string $model = Tournament::class;
+
+    protected static ?string $navigationIcon = 'heroicon-o-flag';
+
+    protected static ?string $navigationGroup = 'Club Management';
+
+    protected static ?string $navigationLabel = 'Tournaments';
+
+    protected static ?int $navigationSort = 30;
+
+    public static function canViewAny(): bool
+    {
+        return static::managerOnly();
+    }
+
+    public static function canCreate(): bool
+    {
+        return static::managerOnly();
+    }
+
+    public static function getEloquentQuery(): Builder
+    {
+        return parent::getEloquentQuery()->with(['creator', 'events']);
+    }
+
+    public static function form(Form $form): Form
+    {
+        return $form
+            ->schema([
+                Forms\Components\Section::make('Tournament')
+                    ->description('Only managers and admins can create tournaments. Players join from the public tournament page.')
+                    ->schema([
+                        Forms\Components\TextInput::make('name')
+                            ->required()
+                            ->maxLength(120),
+                        Forms\Components\Textarea::make('description')
+                            ->maxLength(2000)
+                            ->columnSpanFull(),
+                        Forms\Components\Select::make('visibility')
+                            ->options([
+                                Tournament::VISIBILITY_PUBLIC => 'Public',
+                                Tournament::VISIBILITY_PRIVATE => 'Private (share link only)',
+                            ])
+                            ->required()
+                            ->default(Tournament::VISIBILITY_PUBLIC),
+                        Forms\Components\Select::make('status')
+                            ->options([
+                                Tournament::STATUS_REGISTRATION => 'Registration',
+                                Tournament::STATUS_IN_PROGRESS => 'In progress',
+                                Tournament::STATUS_COMPLETED => 'Completed',
+                                Tournament::STATUS_CANCELLED => 'Cancelled',
+                            ])
+                            ->default(Tournament::STATUS_REGISTRATION)
+                            ->disabledOn('create')
+                            ->dehydrated(fn (string $operation): bool => $operation === 'edit'),
+                        Forms\Components\DateTimePicker::make('starts_at')
+                            ->label('Starts')
+                            ->seconds(false),
+                        Forms\Components\DateTimePicker::make('ends_at')
+                            ->label('Ends')
+                            ->seconds(false)
+                            ->afterOrEqual('starts_at'),
+                    ])->columns(2),
+            ]);
+    }
+
+    public static function table(Table $table): Table
+    {
+        return $table
+            ->columns([
+                Tables\Columns\TextColumn::make('name')
+                    ->searchable()
+                    ->sortable()
+                    ->wrap(),
+                Tables\Columns\ViewColumn::make('events')
+                    ->label('Events')
+                    ->view('filament.tables.columns.tournament-events'),
+                Tables\Columns\TextColumn::make('creator.name')
+                    ->label('Created by')
+                    ->sortable()
+                    ->toggleable(),
+                Tables\Columns\TextColumn::make('visibility')
+                    ->badge(),
+                Tables\Columns\TextColumn::make('status')
+                    ->badge()
+                    ->formatStateUsing(fn (string $state): string => str_replace('_', ' ', $state)),
+                Tables\Columns\TextColumn::make('participants_count')
+                    ->counts('participants')
+                    ->label('Players'),
+                Tables\Columns\TextColumn::make('starts_at')
+                    ->dateTime()
+                    ->sortable()
+                    ->toggleable(isToggledHiddenByDefault: true),
+            ])
+            ->defaultSort('created_at', 'desc')
+            ->recordUrl(null)
+            ->actions([
+                Tables\Actions\ActionGroup::make([
+                    Tables\Actions\Action::make('events')
+                        ->label('Events')
+                        ->icon('heroicon-o-rectangle-stack')
+                        ->url(fn (Tournament $record): string => static::getUrl('events', ['record' => $record])),
+                    Tables\Actions\Action::make('open')
+                        ->label('Open')
+                        ->icon('heroicon-o-arrow-top-right-on-square')
+                        ->url(fn (Tournament $record): string => route('tournaments.show', $record))
+                        ->openUrlInNewTab(),
+                    Tables\Actions\EditAction::make(),
+                ])
+                    ->label('Settings')
+                    ->icon('heroicon-m-cog-6-tooth')
+                    ->tooltip('Settings'),
+            ]);
+    }
+
+    public static function getPages(): array
+    {
+        return [
+            'index' => Pages\ListTournaments::route('/'),
+            'create' => Pages\CreateTournament::route('/create'),
+            'edit' => Pages\EditTournament::route('/{record}/edit'),
+            'events' => Pages\ManageTournamentEvents::route('/{record}/events'),
+        ];
+    }
+
+    protected static function managerOnly(): bool
+    {
+        $user = auth()->user();
+
+        return $user instanceof User && $user->isManager();
+    }
+}

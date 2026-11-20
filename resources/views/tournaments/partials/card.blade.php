@@ -7,11 +7,11 @@
                 · {{ $tournament->participants_count }} {{ $tournament->participants_count === 1 ? 'player' : 'players' }}
             </div>
         </div>
-        <div class="flex flex-col items-end gap-1 shrink-0">
-            <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide border {{ $tournament->isPublic() ? 'bg-secondary-soft text-secondary border-secondary' : 'bg-surface text-muted border-theme' }}">
-                {{ $tournament->visibility }}
-            </span>
-            <span class="text-[10px] font-semibold uppercase text-muted">{{ str_replace('_', ' ', $tournament->status) }}</span>
+        <div class="shrink-0">
+            @include('tournaments.partials.status-pill', [
+                'label' => $tournament->statusLabel(),
+                'classes' => $tournament->statusPillClasses(),
+            ])
         </div>
     </div>
 </a>

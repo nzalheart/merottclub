@@ -40,7 +40,7 @@ return new class extends Migration
             $table->json('advanced_best_of')->nullable(); // stage => best_of
             $table->unsignedTinyInteger('pool_count')->default(1);
             $table->unsignedTinyInteger('advance_per_pool')->default(2);
-            $table->string('status', 30)->default('setup'); // setup|league|knockout|completed
+            $table->string('status', 30)->default('registering'); // registering|registration_closed|waiting_for_fixtures|fixtures_created|active|ended
             $table->unsignedSmallInteger('sort_order')->default(0);
             $table->timestamps();
         });

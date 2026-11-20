@@ -96,6 +96,40 @@ class Tournament extends Model
         return $this->participants()->where('users.id', $user->id)->exists();
     }
 
+    public function isOpenForRegistration(): bool
+    {
+        return $this->status === self::STATUS_REGISTRATION;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public static function statusOptions(): array
+    {
+        return [
+            self::STATUS_REGISTRATION => 'Registration Open',
+            self::STATUS_IN_PROGRESS => 'In progress',
+            self::STATUS_COMPLETED => 'Completed',
+            self::STATUS_CANCELLED => 'Cancelled',
+        ];
+    }
+
+    public function statusLabel(): string
+    {
+        return self::statusOptions()[$this->status] ?? str_replace('_', ' ', $this->status);
+    }
+
+    public function statusPillClasses(): string
+    {
+        return match ($this->status) {
+            self::STATUS_REGISTRATION => 'bg-secondary-soft text-secondary border-secondary',
+            self::STATUS_IN_PROGRESS => 'bg-primary-soft text-primary border-primary',
+            self::STATUS_COMPLETED => 'bg-surface text-muted border-theme',
+            self::STATUS_CANCELLED => 'bg-surface text-muted border-theme',
+            default => 'bg-surface text-muted border-theme',
+        };
+    }
+
     /**
      * Anyone with the UUID can open the page (private = unlisted, not secret-after-link).
      * Listing of private tournaments is still restricted to creator/participants.

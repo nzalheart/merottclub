@@ -41,28 +41,6 @@ class TournamentController extends Controller
         return view('tournaments.index', compact('public', 'mine'));
     }
 
-    public function create(): View
-    {
-        return view('tournaments.create');
-    }
-
-    public function store(Request $request): RedirectResponse
-    {
-        $data = $request->validate([
-            'name' => ['required', 'string', 'max:120'],
-            'description' => ['nullable', 'string', 'max:2000'],
-            'visibility' => ['required', 'in:public,private'],
-            'starts_at' => ['nullable', 'date'],
-            'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
-        ]);
-
-        $tournament = $this->tournaments->createTournament($request->user(), $data);
-
-        return redirect()
-            ->route('tournaments.show', $tournament)
-            ->with('status', 'Tournament created. Share the link to invite players.');
-    }
-
     public function show(Request $request, Tournament $tournament): View
     {
         try {
@@ -73,16 +51,25 @@ class TournamentController extends Controller
 
         $tournament->load([
             'creator',
-            'participants',
-            'events.eventParticipants.user',
-            'events.matches',
+            'events.eventParticipants',
         ]);
 
-        $members = User::query()->where('status', 'active')->orderBy('name')->get();
-        $isCreator = $tournament->isCreator($request->user());
-        $isParticipant = $tournament->hasParticipant($request->user());
+        $user = $request->user();
+        $isCreator = $tournament->isCreator($user);
+        $isParticipant = $tournament->hasParticipant($user);
+        $appliedEventIds = $user
+            ? $tournament->events
+                ->filter(fn ($event) => $event->eventParticipants->contains('user_id', $user->id))
+                ->pluck('id')
+                ->all()
+            : [];
 
-        return view('tournaments.show', compact('tournament', 'members', 'isCreator', 'isParticipant'));
+        return view('tournaments.show', compact(
+            'tournament',
+            'isCreator',
+            'isParticipant',
+            'appliedEventIds',
+        ));
     }
 
     public function join(Request $request, Tournament $tournament): RedirectResponse
@@ -94,6 +81,17 @@ class TournamentController extends Controller
             return redirect()
                 ->route('tournaments.show', $tournament)
                 ->with('status', 'You joined the tournament.');
+        });
+    }
+
+    public function leave(Request $request, Tournament $tournament): RedirectResponse
+    {
+        return $this->attempt(function () use ($request, $tournament) {
+            $this->tournaments->leave($tournament, $request->user());
+
+            return redirect()
+                ->route('tournaments.show', $tournament)
+                ->with('status', 'You left the tournament.');
         });
     }
 

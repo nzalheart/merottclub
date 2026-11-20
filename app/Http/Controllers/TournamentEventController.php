@@ -62,10 +62,16 @@ class TournamentEventController extends Controller
         ]);
 
         $standings = $event->hasLeagueStage() ? $this->tournaments->standings($event) : [];
-        $isCreator = $tournament->isCreator($request->user());
-        $availablePlayers = $tournament->participants()
-            ->whereNotIn('users.id', $event->eventParticipants->pluck('user_id'))
-            ->get();
+        $user = $request->user();
+        $isCreator = $tournament->isCreator($user);
+        $canManage = $user instanceof User && ($isCreator || $user->isManager());
+        $hasApplied = $user
+            ? $event->eventParticipants->contains('user_id', $user->id)
+            : false;
+        $memberDirectory = $canManage && $event->isRegistering()
+            ? User::query()->activePlayers()->orderBy('name')->get()
+            : collect();
+        $appliedUserIds = $event->eventParticipants->pluck('user_id')->map(fn ($id) => (int) $id)->all();
 
         $knockoutRounds = $event->matches
             ->where('stage', 'knockout')
@@ -79,7 +85,10 @@ class TournamentEventController extends Controller
             'event',
             'standings',
             'isCreator',
-            'availablePlayers',
+            'canManage',
+            'hasApplied',
+            'memberDirectory',
+            'appliedUserIds',
             'knockoutRounds',
             'leagueMatches',
         ));
@@ -90,16 +99,48 @@ class TournamentEventController extends Controller
         $this->assertEventBelongs($tournament, $event);
 
         $data = $request->validate([
-            'user_ids' => ['required', 'array', 'min:1'],
+            'user_id' => ['nullable', 'integer', 'exists:users,id'],
+            'user_ids' => ['nullable', 'array', 'min:1'],
             'user_ids.*' => ['integer', 'exists:users,id'],
         ]);
 
-        return $this->attempt(function () use ($request, $event, $data) {
-            $this->tournaments->addEventParticipants($event, $request->user(), $data['user_ids']);
+        $userIds = $data['user_ids'] ?? [];
+        if (! empty($data['user_id'])) {
+            $userIds[] = (int) $data['user_id'];
+        }
+
+        if ($userIds === []) {
+            return back()->withErrors(['tournament' => 'Choose a player to add.']);
+        }
+
+        return $this->attempt(function () use ($request, $event, $userIds) {
+            $this->tournaments->addEventParticipants($event, $request->user(), $userIds);
 
             return redirect()
                 ->route('tournaments.events.show', [$event->tournament, $event])
-                ->with('status', 'Players added to the event.');
+                ->with('status', 'Player added to the event.');
+        });
+    }
+
+    public function apply(Request $request, Tournament $tournament, TournamentEvent $event): RedirectResponse
+    {
+        $this->assertEventBelongs($tournament, $event);
+
+        return $this->attempt(function () use ($request, $event) {
+            $this->tournaments->applyToEvent($event, $request->user());
+
+            return back()->with('status', 'You applied to '.$event->name.'.');
+        });
+    }
+
+    public function withdraw(Request $request, Tournament $tournament, TournamentEvent $event): RedirectResponse
+    {
+        $this->assertEventBelongs($tournament, $event);
+
+        return $this->attempt(function () use ($request, $event) {
+            $this->tournaments->withdrawFromEvent($event, $request->user());
+
+            return back()->with('status', 'You withdrew from '.$event->name.'.');
         });
     }
 
@@ -124,7 +165,7 @@ class TournamentEventController extends Controller
             'pool_count' => ['nullable', 'integer', 'min:1', 'max:16'],
             'assignments' => ['required', 'array'],
             'assignments.*.user_id' => ['required', 'integer'],
-            'assignments.*.pool_number' => ['nullable', 'integer', 'min:1'],
+            'assignments.*.pool_number' => ['nullable', 'integer', 'min:0'],
             'assignments.*.bracket_slot' => ['nullable', 'integer', 'min:1'],
         ]);
 
@@ -177,7 +218,7 @@ class TournamentEventController extends Controller
 
             return redirect()
                 ->route('tournaments.events.show', [$event->tournament, $event])
-                ->with('status', 'Event started. Matches are ready.');
+                ->with('status', 'Fixtures created.');
         });
     }
 

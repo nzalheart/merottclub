@@ -157,9 +157,35 @@
                             @endif
                         </a>
                     @endauth
-                    <a href="{{ route('tournaments.index') }}" class="px-4 py-2 rounded-xl text-sm font-medium transition {{ request()->routeIs('tournaments.*') ? 'nav-link-active' : 'nav-link-idle' }}">
-                        Tournaments
-                    </a>
+                    <div class="relative" x-data="{ open: false }" @click.outside="open = false">
+                        <button type="button"
+                                @click="open = !open"
+                                class="px-4 py-2 rounded-xl text-sm font-medium transition inline-flex items-center gap-1 {{ request()->routeIs('tournaments.*') ? 'nav-link-active' : 'nav-link-idle' }}"
+                                aria-haspopup="true"
+                                :aria-expanded="open">
+                            Tournaments
+                            <svg class="w-3.5 h-3.5 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                        </button>
+                        <div x-show="open" x-cloak class="absolute left-1/2 -translate-x-1/2 mt-2 w-72 rounded-xl border border-theme bg-white shadow-lg py-1 z-50">
+                            <a href="{{ route('tournaments.index') }}" class="block px-3 py-2 text-sm font-semibold text-secondary hover:bg-surface">
+                                All tournaments
+                            </a>
+                            <div class="border-t border-theme my-1"></div>
+                            @forelse($navTournaments ?? [] as $navTournament)
+                                <a href="{{ route('tournaments.show', $navTournament) }}" class="block px-3 py-2 hover:bg-surface">
+                                    <div class="text-sm font-medium text-ink truncate">{{ $navTournament->name }}</div>
+                                    <div class="mt-1">
+                                        @include('tournaments.partials.status-pill', [
+                                            'label' => $navTournament->statusLabel(),
+                                            'classes' => $navTournament->statusPillClasses(),
+                                        ])
+                                    </div>
+                                </a>
+                            @empty
+                                <div class="px-3 py-3 text-sm text-muted">No tournaments yet.</div>
+                            @endforelse
+                        </div>
+                    </div>
                     <a href="{{ route('head-to-head') }}" class="px-4 py-2 rounded-xl text-sm font-medium transition {{ request()->routeIs('head-to-head') ? 'nav-link-active' : 'nav-link-idle' }}">
                         Head-to-Head
                     </a>

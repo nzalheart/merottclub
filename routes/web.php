@@ -31,13 +31,14 @@ Route::middleware('auth')->group(function () {
     Route::post('/matches/challenges/{challenge}/decline', [RankedMatchController::class, 'decline'])->name('matches.challenge.decline');
     Route::post('/matches/challenges/{challenge}/cancel', [RankedMatchController::class, 'cancel'])->name('matches.challenge.cancel');
 
-    Route::get('/tournaments/create', [TournamentController::class, 'create'])->name('tournaments.create');
-    Route::post('/tournaments', [TournamentController::class, 'store'])->name('tournaments.store');
     Route::post('/tournaments/{tournament}/join', [TournamentController::class, 'join'])->name('tournaments.join');
+    Route::post('/tournaments/{tournament}/leave', [TournamentController::class, 'leave'])->name('tournaments.leave');
     Route::post('/tournaments/{tournament}/participants', [TournamentController::class, 'addParticipant'])->name('tournaments.participants.add');
     Route::delete('/tournaments/{tournament}/participants/{user}', [TournamentController::class, 'removeParticipant'])->name('tournaments.participants.remove');
 
     Route::post('/tournaments/{tournament}/events', [TournamentEventController::class, 'store'])->name('tournaments.events.store');
+    Route::post('/tournaments/{tournament}/events/{event}/apply', [TournamentEventController::class, 'apply'])->name('tournaments.events.apply');
+    Route::post('/tournaments/{tournament}/events/{event}/withdraw', [TournamentEventController::class, 'withdraw'])->name('tournaments.events.withdraw');
     Route::post('/tournaments/{tournament}/events/{event}/participants', [TournamentEventController::class, 'addParticipants'])->name('tournaments.events.participants.add');
     Route::delete('/tournaments/{tournament}/events/{event}/participants/{user}', [TournamentEventController::class, 'removeParticipant'])->name('tournaments.events.participants.remove');
     Route::post('/tournaments/{tournament}/events/{event}/tiesheet', [TournamentEventController::class, 'saveTieSheet'])->name('tournaments.events.tiesheet');

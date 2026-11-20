@@ -19,13 +19,17 @@ class TournamentEvent extends Model
 
     public const BEST_OF_ADVANCED = 'advanced';
 
-    public const STATUS_SETUP = 'setup';
+    public const STATUS_REGISTERING = 'registering';
 
-    public const STATUS_LEAGUE = 'league';
+    public const STATUS_REGISTRATION_CLOSED = 'registration_closed';
 
-    public const STATUS_KNOCKOUT = 'knockout';
+    public const STATUS_WAITING_FOR_FIXTURES = 'waiting_for_fixtures';
 
-    public const STATUS_COMPLETED = 'completed';
+    public const STATUS_FIXTURES_CREATED = 'fixtures_created';
+
+    public const STATUS_ACTIVE = 'active';
+
+    public const STATUS_ENDED = 'ended';
 
     protected $fillable = [
         'tournament_id',
@@ -130,14 +134,80 @@ class TournamentEvent extends Model
         return 'Best of '.$this->best_of;
     }
 
+    /**
+     * @return array<string, string>
+     */
+    public static function statusOptions(): array
+    {
+        return [
+            self::STATUS_REGISTERING => 'Registering players',
+            self::STATUS_REGISTRATION_CLOSED => 'Registration Closed',
+            self::STATUS_WAITING_FOR_FIXTURES => 'Waiting for Fixtures',
+            self::STATUS_FIXTURES_CREATED => 'Fixtures Created',
+            self::STATUS_ACTIVE => 'Active',
+            self::STATUS_ENDED => 'Ended',
+        ];
+    }
+
     public function statusLabel(): string
     {
+        return self::statusOptions()[$this->status] ?? $this->status;
+    }
+
+    public function statusPillClasses(): string
+    {
         return match ($this->status) {
-            self::STATUS_SETUP => 'Setup',
-            self::STATUS_LEAGUE => 'Group stage',
-            self::STATUS_KNOCKOUT => 'Knockouts',
-            self::STATUS_COMPLETED => 'Completed',
-            default => $this->status,
+            self::STATUS_REGISTERING => 'bg-secondary-soft text-secondary border-secondary',
+            self::STATUS_REGISTRATION_CLOSED => 'bg-surface text-muted border-theme',
+            self::STATUS_WAITING_FOR_FIXTURES => 'bg-primary-soft text-primary border-primary',
+            self::STATUS_FIXTURES_CREATED => 'bg-primary-soft text-primary border-primary',
+            self::STATUS_ACTIVE => 'bg-secondary-soft text-secondary border-secondary',
+            self::STATUS_ENDED => 'bg-surface text-muted border-theme',
+            default => 'bg-surface text-muted border-theme',
         };
+    }
+
+    public function isRegistering(): bool
+    {
+        return $this->status === self::STATUS_REGISTERING;
+    }
+
+    public function isBeforeFixtures(): bool
+    {
+        return in_array($this->status, [
+            self::STATUS_REGISTERING,
+            self::STATUS_REGISTRATION_CLOSED,
+            self::STATUS_WAITING_FOR_FIXTURES,
+        ], true);
+    }
+
+    public function canCreateFixtures(): bool
+    {
+        return $this->status === self::STATUS_WAITING_FOR_FIXTURES;
+    }
+
+    public function showsFixtures(): bool
+    {
+        return in_array($this->status, [
+            self::STATUS_FIXTURES_CREATED,
+            self::STATUS_ACTIVE,
+            self::STATUS_ENDED,
+        ], true);
+    }
+
+    public function fixturesArePublic(): bool
+    {
+        if ($this->isRegistering() || ! $this->hasKnockoutStage()) {
+            return false;
+        }
+
+        if ($this->showsFixtures()) {
+            return true;
+        }
+
+        return $this->eventParticipants()
+            ->whereNotNull('bracket_slot')
+            ->where('bracket_slot', '>', 0)
+            ->exists();
     }
 }

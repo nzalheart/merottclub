@@ -16,6 +16,10 @@ class TournamentService
 {
     public function createTournament(User $creator, array $data): Tournament
     {
+        if (! $creator->isManager()) {
+            throw new AuthorizationException('Only managers and admins can create tournaments.');
+        }
+
         return DB::transaction(function () use ($creator, $data) {
             $tournament = Tournament::query()->create([
                 'name' => $data['name'],
@@ -35,9 +39,11 @@ class TournamentService
 
     public function assertCanManage(Tournament $tournament, User $user): void
     {
-        if (! $tournament->isCreator($user)) {
-            throw new AuthorizationException('Only the tournament creator can do that.');
+        if ($user->isManager() || $tournament->isCreator($user)) {
+            return;
         }
+
+        throw new AuthorizationException('Only managers, admins, or the tournament creator can do that.');
     }
 
     public function assertCanView(Tournament $tournament, ?User $user): void
@@ -53,12 +59,96 @@ class TournamentService
             throw new InvalidArgumentException('This tournament is cancelled.');
         }
 
+        if (! $tournament->isOpenForRegistration()) {
+            throw new InvalidArgumentException('Tournament registration is closed.');
+        }
+
+        if ($user->status !== 'active') {
+            throw new InvalidArgumentException('Only active members can join tournaments.');
+        }
+
         // Private tournaments are joinable by anyone who has the UUID link.
         if ($tournament->hasParticipant($user)) {
             throw new InvalidArgumentException('You are already in this tournament.');
         }
 
         $tournament->participants()->attach($user->id);
+    }
+
+    public function leave(Tournament $tournament, User $user): void
+    {
+        if (! $tournament->isOpenForRegistration()) {
+            throw new InvalidArgumentException('You can only leave while tournament registration is open.');
+        }
+
+        if ($tournament->isCreator($user)) {
+            throw new InvalidArgumentException('The creator cannot leave the tournament.');
+        }
+
+        if (! $tournament->hasParticipant($user)) {
+            throw new InvalidArgumentException('You are not in this tournament.');
+        }
+
+        foreach ($tournament->events as $event) {
+            if ($event->isRegistering()) {
+                $event->participants()->detach($user->id);
+            } elseif ($event->eventParticipants()->where('user_id', $user->id)->exists()) {
+                throw new InvalidArgumentException('Cannot leave after an event you joined has closed registration.');
+            }
+        }
+
+        $tournament->participants()->detach($user->id);
+    }
+
+    public function applyToEvent(TournamentEvent $event, User $user): void
+    {
+        if (! $event->isRegistering()) {
+            throw new InvalidArgumentException('This event is not open for applications.');
+        }
+
+        if ($user->status !== 'active') {
+            throw new InvalidArgumentException('Only active members can apply to events.');
+        }
+
+        $tournament = $event->tournament;
+
+        if ($tournament->status === Tournament::STATUS_CANCELLED) {
+            throw new InvalidArgumentException('This tournament is cancelled.');
+        }
+
+        if (! $tournament->hasParticipant($user)) {
+            if (! $tournament->isOpenForRegistration()) {
+                throw new InvalidArgumentException('Tournament registration is closed.');
+            }
+
+            $tournament->participants()->attach($user->id);
+        }
+
+        if ($event->eventParticipants()->where('user_id', $user->id)->exists()) {
+            throw new InvalidArgumentException('You have already applied to this event.');
+        }
+
+        $nextSlot = ((int) $event->eventParticipants()->max('bracket_slot')) + 1;
+
+        $event->eventParticipants()->create([
+            'user_id' => $user->id,
+            'pool_number' => null,
+            'bracket_slot' => $nextSlot,
+        ]);
+    }
+
+    public function withdrawFromEvent(TournamentEvent $event, User $user): void
+    {
+        if (! $event->isRegistering()) {
+            throw new InvalidArgumentException('You can only withdraw while the event is registering players.');
+        }
+
+        if (! $event->eventParticipants()->where('user_id', $user->id)->exists()) {
+            throw new InvalidArgumentException('You are not registered for this event.');
+        }
+
+        $event->participants()->detach($user->id);
+        $this->reindexBracketSlots($event);
     }
 
     public function addParticipant(Tournament $tournament, User $actor, User $member): void
@@ -85,10 +175,10 @@ class TournamentService
         }
 
         foreach ($tournament->events as $event) {
-            if ($event->status !== TournamentEvent::STATUS_SETUP) {
+            if (! $event->isRegistering()) {
                 $inEvent = $event->eventParticipants()->where('user_id', $member->id)->exists();
                 if ($inEvent) {
-                    throw new InvalidArgumentException('Cannot remove a player who is already in a started event. Remove them from the event first while it is in setup.');
+                    throw new InvalidArgumentException('Cannot remove a player after registration has closed. Remove them from the event first while it is registering players.');
                 }
             } else {
                 $event->participants()->detach($member->id);
@@ -122,9 +212,43 @@ class TournamentService
             'advanced_best_of' => $advanced,
             'pool_count' => max(1, (int) ($data['pool_count'] ?? 1)),
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? 2)),
-            'status' => TournamentEvent::STATUS_SETUP,
+            'status' => TournamentEvent::STATUS_REGISTERING,
             'sort_order' => (int) ($tournament->events()->max('sort_order') ?? 0) + 1,
         ]);
+    }
+
+    public function updateEvent(TournamentEvent $event, User $actor, array $data): TournamentEvent
+    {
+        $this->assertCanManage($event->tournament, $actor);
+
+        $bestOfMode = $data['best_of_mode'] ?? $event->best_of_mode;
+        $advanced = null;
+
+        if ($bestOfMode === TournamentEvent::BEST_OF_ADVANCED) {
+            $advanced = [
+                'league' => (int) ($data['advanced_league'] ?? $event->advanced_best_of['league'] ?? 3),
+                'knockout' => (int) ($data['advanced_knockout'] ?? $event->advanced_best_of['knockout'] ?? 5),
+                'semifinal' => (int) ($data['advanced_semifinal'] ?? $event->advanced_best_of['semifinal'] ?? 5),
+                'final' => (int) ($data['advanced_final'] ?? $event->advanced_best_of['final'] ?? 7),
+            ];
+        }
+
+        $event->fill([
+            'name' => $data['name'] ?? $event->name,
+            'format' => $data['format'] ?? $event->format,
+            'best_of_mode' => $bestOfMode,
+            'best_of' => $bestOfMode === TournamentEvent::BEST_OF_FIXED
+                ? (int) ($data['best_of'] ?? $event->best_of ?? 5)
+                : null,
+            'advanced_best_of' => $advanced,
+            'pool_count' => max(1, (int) ($data['pool_count'] ?? $event->pool_count ?? 1)),
+            'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? $event->advance_per_pool ?? 2)),
+            'status' => $data['status'] ?? $event->status,
+            'sort_order' => (int) ($data['sort_order'] ?? $event->sort_order),
+        ]);
+        $event->save();
+
+        return $event->refresh();
     }
 
     public function addEventParticipants(TournamentEvent $event, User $actor, array $userIds): void
@@ -132,22 +256,35 @@ class TournamentService
         $this->assertCanManage($event->tournament, $actor);
         $this->assertEventEditable($event);
 
-        $tournamentIds = $event->tournament->participants()->pluck('users.id')->all();
+        $tournament = $event->tournament;
         $existing = $event->eventParticipants()->pluck('user_id')->all();
         $nextSlot = ((int) $event->eventParticipants()->max('bracket_slot')) + 1;
 
+        $members = User::query()
+            ->activePlayers()
+            ->whereIn('id', array_map('intval', $userIds))
+            ->get()
+            ->keyBy('id');
+
         foreach ($userIds as $userId) {
             $userId = (int) $userId;
-            if (! in_array($userId, $tournamentIds, true)) {
-                throw new InvalidArgumentException('Players must join the tournament before being added to an event.');
+            $member = $members->get($userId);
+
+            if (! $member) {
+                throw new InvalidArgumentException('Only active club members can be added to an event.');
             }
+
             if (in_array($userId, $existing, true)) {
                 continue;
             }
 
+            if (! $tournament->hasParticipant($member)) {
+                $tournament->participants()->attach($userId);
+            }
+
             $event->eventParticipants()->create([
                 'user_id' => $userId,
-                'pool_number' => 1,
+                'pool_number' => null,
                 'bracket_slot' => $nextSlot++,
             ]);
         }
@@ -186,8 +323,10 @@ class TournamentService
                     continue;
                 }
 
-                $pool = isset($row['pool_number']) ? (int) $row['pool_number'] : (int) $participant->pool_number;
-                $pool = max(1, min($poolCount, $pool));
+                $rawPool = array_key_exists('pool_number', $row) ? $row['pool_number'] : $participant->pool_number;
+                $pool = ($rawPool === null || $rawPool === '' || (int) $rawPool < 1)
+                    ? null
+                    : max(1, min($poolCount, (int) $rawPool));
 
                 $participant->update([
                     'pool_number' => $pool,
@@ -270,11 +409,14 @@ class TournamentService
     public function startEvent(TournamentEvent $event, User $actor): TournamentEvent
     {
         $this->assertCanManage($event->tournament, $actor);
-        $this->assertEventEditable($event);
+
+        if (! $event->canCreateFixtures()) {
+            throw new InvalidArgumentException('Set the event to Waiting for Fixtures before creating fixtures.');
+        }
 
         $count = $event->eventParticipants()->count();
         if ($count < 2) {
-            throw new InvalidArgumentException('Add at least 2 players before starting.');
+            throw new InvalidArgumentException('Add at least 2 players before creating fixtures.');
         }
 
         return DB::transaction(function () use ($event) {
@@ -282,12 +424,12 @@ class TournamentService
 
             if ($event->hasLeagueStage()) {
                 $this->generateLeagueMatches($event);
-                $event->update(['status' => TournamentEvent::STATUS_LEAGUE]);
             } else {
                 $this->ensureKnockoutSlots($event);
                 $this->generateKnockoutMatches($event);
-                $event->update(['status' => TournamentEvent::STATUS_KNOCKOUT]);
             }
+
+            $event->update(['status' => TournamentEvent::STATUS_FIXTURES_CREATED]);
 
             if ($event->tournament->status === Tournament::STATUS_REGISTRATION) {
                 $event->tournament->update(['status' => Tournament::STATUS_IN_PROGRESS]);
@@ -347,6 +489,10 @@ class TournamentService
             'winner_id' => $winnerId,
             'status' => TournamentMatch::STATUS_COMPLETED,
         ]);
+
+        if ($event->status === TournamentEvent::STATUS_FIXTURES_CREATED) {
+            $event->update(['status' => TournamentEvent::STATUS_ACTIVE]);
+        }
 
         $this->afterMatchCompleted($match->fresh());
 
@@ -440,7 +586,7 @@ class TournamentService
 
             if (! $pending) {
                 if ($event->format === TournamentEvent::FORMAT_LEAGUE) {
-                    $event->update(['status' => TournamentEvent::STATUS_COMPLETED]);
+                    $event->update(['status' => TournamentEvent::STATUS_ENDED]);
                     $this->maybeCompleteTournament($event->tournament);
                 } elseif ($event->format === TournamentEvent::FORMAT_LEAGUE_KNOCKOUT) {
                     $this->promoteFromLeagueToKnockout($event);
@@ -461,7 +607,7 @@ class TournamentService
             ->exists();
 
         if (! $pendingKo && $event->hasKnockoutStage()) {
-            $event->update(['status' => TournamentEvent::STATUS_COMPLETED]);
+            $event->update(['status' => TournamentEvent::STATUS_ENDED]);
             $this->maybeCompleteTournament($event->tournament);
         }
     }
@@ -484,7 +630,7 @@ class TournamentService
         }
 
         if (count($qualifiers) < 2) {
-            $event->update(['status' => TournamentEvent::STATUS_COMPLETED]);
+            $event->update(['status' => TournamentEvent::STATUS_ENDED]);
 
             return;
         }
@@ -503,7 +649,6 @@ class TournamentService
         }
 
         $this->generateKnockoutMatches($event);
-        $event->update(['status' => TournamentEvent::STATUS_KNOCKOUT]);
     }
 
     protected function advanceWinner(TournamentEvent $event, TournamentMatch $match): void
@@ -538,7 +683,7 @@ class TournamentService
     protected function maybeCompleteTournament(Tournament $tournament): void
     {
         $open = $tournament->events()
-            ->where('status', '!=', TournamentEvent::STATUS_COMPLETED)
+            ->where('status', '!=', TournamentEvent::STATUS_ENDED)
             ->exists();
 
         if (! $open) {
@@ -800,8 +945,8 @@ class TournamentService
 
     protected function assertEventEditable(TournamentEvent $event): void
     {
-        if ($event->status !== TournamentEvent::STATUS_SETUP) {
-            throw new InvalidArgumentException('This event has already started.');
+        if (! $event->isRegistering()) {
+            throw new InvalidArgumentException('Players can only be changed while the event is registering players.');
         }
     }
 
