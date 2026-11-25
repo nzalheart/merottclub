@@ -166,7 +166,7 @@ class TournamentEventController extends Controller
             'assignments' => ['required', 'array'],
             'assignments.*.user_id' => ['required', 'integer'],
             'assignments.*.pool_number' => ['nullable', 'integer', 'min:0'],
-            'assignments.*.bracket_slot' => ['nullable', 'integer', 'min:1'],
+            'assignments.*.bracket_slot' => ['nullable', 'integer', 'min:0'],
         ]);
 
         return $this->attempt(function () use ($request, $event, $data) {

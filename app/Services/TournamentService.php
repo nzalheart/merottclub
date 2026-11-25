@@ -258,7 +258,6 @@ class TournamentService
 
         $tournament = $event->tournament;
         $existing = $event->eventParticipants()->pluck('user_id')->all();
-        $nextSlot = ((int) $event->eventParticipants()->max('bracket_slot')) + 1;
 
         $members = User::query()
             ->activePlayers()
@@ -285,7 +284,8 @@ class TournamentService
             $event->eventParticipants()->create([
                 'user_id' => $userId,
                 'pool_number' => null,
-                'bracket_slot' => $nextSlot++,
+                'seed' => null,
+                'bracket_slot' => null,
             ]);
         }
     }
@@ -328,9 +328,14 @@ class TournamentService
                     ? null
                     : max(1, min($poolCount, (int) $rawPool));
 
+                $rawSlot = array_key_exists('bracket_slot', $row) ? $row['bracket_slot'] : $participant->bracket_slot;
+                $slot = ($rawSlot === null || $rawSlot === '' || (int) $rawSlot < 1)
+                    ? null
+                    : (int) $rawSlot;
+
                 $participant->update([
                     'pool_number' => $pool,
-                    'bracket_slot' => isset($row['bracket_slot']) ? (int) $row['bracket_slot'] : $participant->bracket_slot,
+                    'bracket_slot' => $slot,
                     'seed' => isset($row['seed']) ? (int) $row['seed'] : $participant->seed,
                 ]);
             }
@@ -387,8 +392,7 @@ class TournamentService
             throw new InvalidArgumentException('Need at least 2 players for a knockout bracket.');
         }
 
-        $ordered = $this->orderPlayersForKnockout($players, (int) $event->pool_count, $shuffle);
-        $slots = $this->buildBracketWithSpreadByes($ordered);
+        $slots = $this->buildBracketSeparatedByPool($players, $shuffle);
 
         $assignments = [];
         foreach ($slots as $slot => $userId) {
@@ -398,7 +402,7 @@ class TournamentService
             $participant = $players->firstWhere('user_id', $userId);
             $assignments[] = [
                 'user_id' => $userId,
-                'pool_number' => (int) ($participant?->pool_number ?: 1),
+                'pool_number' => (int) ($participant?->pool_number ?: 0),
                 'bracket_slot' => $slot,
             ];
         }
@@ -723,8 +727,7 @@ class TournamentService
         $players = $event->eventParticipants()->get();
         $missing = $players->contains(fn ($p) => $p->bracket_slot === null);
         if ($missing || $players->pluck('bracket_slot')->filter()->unique()->count() !== $players->count()) {
-            $ordered = $this->orderPlayersForKnockout($players, (int) $event->pool_count, false);
-            $slots = $this->buildBracketWithSpreadByes($ordered);
+            $slots = $this->buildBracketSeparatedByPool($players, false);
             foreach ($slots as $slot => $userId) {
                 if ($userId === null) {
                     continue;
@@ -824,16 +827,110 @@ class TournamentService
     {
         $n = $orderedPlayers->count();
         $size = $this->nextPowerOfTwo(max(2, $n));
-        $byes = $size - $n;
         $slots = array_fill(1, $size, null);
+        $playerSlots = $this->playerSlotsWithSpreadByes($n);
 
-        // Bye positions: spread across odd slots first (auto-advance as player1).
+        foreach ($orderedPlayers->values() as $i => $player) {
+            if (! isset($playerSlots[$i])) {
+                break;
+            }
+            $slots[$playerSlots[$i]] = (int) $player->user_id;
+        }
+
+        return $slots;
+    }
+
+    /**
+     * Place players so same-pool opponents meet as late as possible.
+     *
+     * @param  Collection<int, object{user_id:int, pool_number?:int|null}>  $players
+     * @return array<int, int|null> slot => user_id
+     */
+    public function buildBracketSeparatedByPool(Collection $players, bool $shuffle = true): array
+    {
+        $players = $players->values();
+        $n = $players->count();
+        $size = $this->nextPowerOfTwo(max(2, $n));
+        $slots = array_fill(1, $size, null);
+        $available = $this->playerSlotsWithSpreadByes($n);
+
+        if ($available === [] || $n === 0) {
+            return $slots;
+        }
+
+        $groups = $players->groupBy(fn ($p) => (int) ($p->pool_number ?? 0));
+        if ($shuffle) {
+            $groups = $groups->map(fn ($group) => $group->shuffle()->values());
+        } else {
+            $groups = $groups->map(fn ($group) => $group->values());
+        }
+
+        // Largest pools first so the hardest constraints are placed earliest.
+        $orderedGroups = $groups->sortByDesc(fn ($group) => $group->count())->values();
+        $occupiedSlots = [];
+
+        foreach ($orderedGroups as $group) {
+            $poolMateSlots = [];
+
+            foreach ($group as $player) {
+                $bestScore = -1;
+                $bestSlots = [];
+
+                foreach ($available as $slot) {
+                    if ($poolMateSlots !== []) {
+                        $score = min(array_map(
+                            fn (int $mateSlot) => $this->bracketMeetRound($slot, $mateSlot),
+                            $poolMateSlots
+                        ));
+                    } elseif ($occupiedSlots !== []) {
+                        $score = min(array_map(
+                            fn (int $taken) => $this->bracketMeetRound($slot, $taken),
+                            $occupiedSlots
+                        ));
+                    } else {
+                        $score = PHP_INT_MAX;
+                    }
+
+                    if ($score > $bestScore) {
+                        $bestScore = $score;
+                        $bestSlots = [$slot];
+                    } elseif ($score === $bestScore) {
+                        $bestSlots[] = $slot;
+                    }
+                }
+
+                if ($bestSlots === []) {
+                    break;
+                }
+
+                $chosen = $shuffle
+                    ? $bestSlots[array_rand($bestSlots)]
+                    : $bestSlots[0];
+
+                $slots[$chosen] = (int) $player->user_id;
+                $occupiedSlots[] = $chosen;
+                $poolMateSlots[] = $chosen;
+                $available = array_values(array_filter($available, fn (int $slot) => $slot !== $chosen));
+            }
+        }
+
+        return $slots;
+    }
+
+    /**
+     * @return list<int>
+     */
+    public function playerSlotsWithSpreadByes(int $playerCount): array
+    {
+        $size = $this->nextPowerOfTwo(max(2, $playerCount));
+        $byes = $size - $playerCount;
+
         $byePositions = [];
         if ($byes > 0) {
             for ($i = 0; $i < $byes; $i++) {
                 $byePositions[] = 1 + (int) floor($i * $size / $byes);
             }
-            // Prefer odd indices so bye is in the pair (odd=player, even=empty)
+
             $byePositions = array_map(function ($pos) use ($size) {
                 $pos = max(1, min($size, $pos));
                 if ($pos % 2 === 0) {
@@ -842,6 +939,7 @@ class TournamentService
 
                 return $pos;
             }, $byePositions);
+
             $byePositions = array_values(array_unique($byePositions));
             while (count($byePositions) < $byes) {
                 for ($s = 1; $s <= $size && count($byePositions) < $byes; $s += 2) {
@@ -853,38 +951,34 @@ class TournamentService
             $byePositions = array_slice($byePositions, 0, $byes);
         }
 
-        $emptySlots = [];
-        for ($s = 1; $s <= $size; $s++) {
-            // Slots that receive a bye opponent (even slot next to bye odd) stay empty
-            $pairMate = $s % 2 === 1 ? $s + 1 : $s - 1;
-            if (in_array($s % 2 === 1 ? $s : $pairMate, $byePositions, true) && $s % 2 === 0) {
-                continue; // empty bye slot
-            }
-            if (in_array($s, $byePositions, true)) {
-                // This odd slot gets a real player; even mate stays empty
-            }
-            $emptySlots[] = $s;
-        }
-
-        // Simpler approach: fill non-bye-mate slots with players in order
         $playerSlots = [];
         for ($pair = 0; $pair < $size / 2; $pair++) {
             $left = $pair * 2 + 1;
             $right = $pair * 2 + 2;
             if (in_array($left, $byePositions, true)) {
-                $playerSlots[] = $left; // player, right empty
+                $playerSlots[] = $left;
             } else {
                 $playerSlots[] = $left;
                 $playerSlots[] = $right;
             }
         }
 
-        $playerSlots = array_slice($playerSlots, 0, $n);
-        foreach ($orderedPlayers->values() as $i => $player) {
-            $slots[$playerSlots[$i]] = (int) $player->user_id;
+        return array_slice($playerSlots, 0, $playerCount);
+    }
+
+    public function bracketMeetRound(int $slotA, int $slotB): int
+    {
+        $a = $slotA;
+        $b = $slotB;
+        $round = 0;
+
+        while ($a !== $b) {
+            $a = (int) ceil($a / 2);
+            $b = (int) ceil($b / 2);
+            $round++;
         }
 
-        return $slots;
+        return $round;
     }
 
     /**
@@ -893,12 +987,13 @@ class TournamentService
      */
     protected function orderPlayersForKnockout(Collection $players, int $poolCount, bool $shuffle): Collection
     {
-        $groups = $players->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
+        $groups = $players->groupBy(fn ($p) => (int) ($p->pool_number ?: 0));
         if ($shuffle) {
             $groups = $groups->map(fn ($g) => $g->shuffle());
         }
 
-        if ($poolCount <= 1 || $groups->count() <= 1) {
+        $activePools = $groups->filter(fn ($g, $key) => (int) $key > 0);
+        if ($poolCount <= 1 || $activePools->count() <= 1) {
             $flat = $players->values();
             if ($shuffle) {
                 $flat = $flat->shuffle()->values();
@@ -907,7 +1002,7 @@ class TournamentService
             return $flat;
         }
 
-        // Interleave pools so same-pool favorites meet later.
+        // Interleave pools so same-pool favorites meet later when filling sequentially.
         $queues = $groups->sortKeys()->map(fn ($g) => $g->values())->all();
         $ordered = collect();
         $max = collect($queues)->max(fn ($q) => $q->count());
