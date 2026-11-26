@@ -77,6 +77,35 @@ class TournamentResource extends Resource
                             ->seconds(false)
                             ->afterOrEqual('starts_at'),
                     ])->columns(2),
+                Forms\Components\Section::make('Tournament managers')
+                    ->description('Assign members here in admin. They can open any fixture and save scores. The creator and club managers already can.')
+                    ->schema([
+                        Forms\Components\Select::make('managers')
+                            ->label('Managers')
+                            ->relationship(
+                                name: 'managers',
+                                titleAttribute: 'name',
+                                modifyQueryUsing: function (Builder $query, Forms\Components\Select $component) {
+                                    $query->activePlayers()->orderBy('name');
+
+                                    $tournament = $component->getRecord();
+                                    if ($tournament instanceof Tournament && $tournament->creator_id) {
+                                        $query->where('users.id', '!=', $tournament->creator_id);
+                                    }
+
+                                    return $query;
+                                },
+                            )
+                            ->multiple()
+                            ->searchable()
+                            ->preload()
+                            ->getOptionLabelFromRecordUsing(fn (User $record): string => $record->publicName())
+                            ->pivotData(fn (): array => [
+                                'appointed_by' => auth()->id(),
+                            ])
+                            ->helperText('Search and select club members to appoint for this tournament.'),
+                    ])
+                    ->visibleOn('edit'),
             ]);
     }
 
@@ -103,6 +132,10 @@ class TournamentResource extends Resource
                 Tables\Columns\TextColumn::make('participants_count')
                     ->counts('participants')
                     ->label('Players'),
+                Tables\Columns\TextColumn::make('managers_count')
+                    ->counts('managers')
+                    ->label('Managers')
+                    ->toggleable(),
                 Tables\Columns\TextColumn::make('starts_at')
                     ->dateTime()
                     ->sortable()
@@ -121,7 +154,8 @@ class TournamentResource extends Resource
                         ->icon('heroicon-o-arrow-top-right-on-square')
                         ->url(fn (Tournament $record): string => route('tournaments.show', $record))
                         ->openUrlInNewTab(),
-                    Tables\Actions\EditAction::make(),
+                    Tables\Actions\EditAction::make()
+                        ->label('Edit / managers'),
                 ])
                     ->label('Settings')
                     ->icon('heroicon-m-cog-6-tooth')

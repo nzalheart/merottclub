@@ -64,7 +64,8 @@ class TournamentEventController extends Controller
         $standings = $event->hasLeagueStage() ? $this->tournaments->standings($event) : [];
         $user = $request->user();
         $isCreator = $tournament->isCreator($user);
-        $canManage = $user instanceof User && ($isCreator || $user->isManager());
+        $canManage = $user instanceof User && $tournament->canBeManagedBy($user);
+        $canEnterScores = $user instanceof User && $tournament->canEnterScores($user);
         $hasApplied = $user
             ? $event->eventParticipants->contains('user_id', $user->id)
             : false;
@@ -80,17 +81,36 @@ class TournamentEventController extends Controller
 
         $leagueMatches = $event->matches->where('stage', 'league')->groupBy('pool_number');
 
+        $fixtureSearchIndex = $event->matches->map(function ($match) {
+            $names = trim(implode(' ', array_filter([
+                $match->player1?->publicName(),
+                $match->player2?->publicName(),
+                $match->round_label,
+                $match->pool_number ? 'Pool '.chr(64 + (int) $match->pool_number) : null,
+                $match->stage,
+                $match->status,
+            ])));
+
+            return [
+                'id' => (int) $match->id,
+                'search' => mb_strtolower($names),
+                'completed' => $match->status === 'completed',
+            ];
+        })->values();
+
         return view('tournaments.event', compact(
             'tournament',
             'event',
             'standings',
             'isCreator',
             'canManage',
+            'canEnterScores',
             'hasApplied',
             'memberDirectory',
             'appliedUserIds',
             'knockoutRounds',
             'leagueMatches',
+            'fixtureSearchIndex',
         ));
     }
 

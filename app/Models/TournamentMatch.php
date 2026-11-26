@@ -32,6 +32,8 @@ class TournamentMatch extends Model
         'best_of',
         'status',
         'scores',
+        'scores_saved_by',
+        'scores_edited_by',
         'sort_order',
     ];
 
@@ -68,17 +70,35 @@ class TournamentMatch extends Model
         return $this->belongsTo(User::class, 'winner_id');
     }
 
+    public function scoresSavedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'scores_saved_by');
+    }
+
+    public function scoresEditedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'scores_edited_by');
+    }
+
     public function setsToWin(): int
     {
         return (int) ceil($this->best_of / 2);
     }
 
+    /**
+     * Both players are known and it is not a bye — scores may be entered or edited
+     * even if later bracket rounds have already progressed.
+     */
     public function isPlayable(): bool
     {
         return ! $this->is_bye
             && $this->player1_id
-            && $this->player2_id
-            && $this->status !== self::STATUS_COMPLETED;
+            && $this->player2_id;
+    }
+
+    public function hasScores(): bool
+    {
+        return $this->status === self::STATUS_COMPLETED && ! empty($this->scores);
     }
 
     public function scoreSummary(): ?string

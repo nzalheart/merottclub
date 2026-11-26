@@ -45,7 +45,7 @@ class TournamentMultiEventDemoSeeder extends Seeder
                     'format' => TournamentEvent::FORMAT_LEAGUE,
                     'best_of_mode' => TournamentEvent::BEST_OF_FIXED,
                     'best_of' => 5,
-                    'pool_count' => 4,
+                    'pool_count' => 1,
                 ],
                 [
                     'name' => 'U21 League + Knockout',

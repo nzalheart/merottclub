@@ -26,14 +26,15 @@ class TournamentMatchController extends Controller
             abort(404);
         }
 
-        $match->load(['player1', 'player2', 'winner']);
-        $canScore = $request->user()
-            && (
-                $tournament->isCreator($request->user())
-                || in_array($request->user()->id, array_filter([$match->player1_id, $match->player2_id]), true)
-            );
+        $match->load(['player1', 'player2', 'winner', 'scoresSavedBy', 'scoresEditedBy']);
+        $user = $request->user();
+        $isOfficial = $user && $tournament->canEnterScores($user);
+        $isPlayer = $user && in_array($user->id, array_filter([$match->player1_id, $match->player2_id]), true);
+        $canScore = $match->isPlayable() && (
+            $isOfficial || ($isPlayer && ! $match->hasScores())
+        );
 
-        return view('tournaments.match', compact('tournament', 'event', 'match', 'canScore'));
+        return view('tournaments.match', compact('tournament', 'event', 'match', 'canScore', 'isOfficial'));
     }
 
     public function saveScores(Request $request, Tournament $tournament, TournamentEvent $event, TournamentMatch $match): RedirectResponse

@@ -89,6 +89,20 @@ class TournamentEvent extends Model
         return in_array($this->format, [self::FORMAT_KNOCKOUT, self::FORMAT_LEAGUE_KNOCKOUT], true);
     }
 
+    /**
+     * Complete league is a single round-robin (everyone vs everyone).
+     * Pools are only used for league→knockout and knockout seeding.
+     */
+    public function usesPools(): bool
+    {
+        return $this->format !== self::FORMAT_LEAGUE;
+    }
+
+    public function isCompleteLeague(): bool
+    {
+        return $this->format === self::FORMAT_LEAGUE;
+    }
+
     public function bestOfForStage(string $stageKey): int
     {
         if ($this->best_of_mode === self::BEST_OF_ADVANCED) {
@@ -183,16 +197,40 @@ class TournamentEvent extends Model
 
     public function canCreateFixtures(): bool
     {
-        return $this->status === self::STATUS_WAITING_FOR_FIXTURES;
+        if (in_array($this->status, [
+            self::STATUS_REGISTERING,
+            self::STATUS_REGISTRATION_CLOSED,
+            self::STATUS_WAITING_FOR_FIXTURES,
+        ], true)) {
+            return true;
+        }
+
+        // Allow creating fixtures when status was advanced without generating matches.
+        if (! in_array($this->status, [
+            self::STATUS_FIXTURES_CREATED,
+            self::STATUS_ACTIVE,
+        ], true)) {
+            return false;
+        }
+
+        return $this->relationLoaded('matches')
+            ? $this->matches->isEmpty()
+            : ! $this->matches()->exists();
     }
 
     public function showsFixtures(): bool
     {
-        return in_array($this->status, [
+        if (in_array($this->status, [
             self::STATUS_FIXTURES_CREATED,
             self::STATUS_ACTIVE,
             self::STATUS_ENDED,
-        ], true);
+        ], true)) {
+            return true;
+        }
+
+        return $this->relationLoaded('matches')
+            ? $this->matches->isNotEmpty()
+            : $this->matches()->exists();
     }
 
     public function fixturesArePublic(): bool

@@ -64,7 +64,7 @@
                     @endif
                 @endauth
                 @if($canManage && $event->canCreateFixtures())
-                    <form method="POST" action="{{ route('tournaments.events.start', [$tournament, $event]) }}" onsubmit="return confirm('Create fixtures for this event?')">
+                    <form method="POST" action="{{ route('tournaments.events.start', [$tournament, $event]) }}" onsubmit="return confirm('Create fixtures for this event? Unassigned players will be placed into pools automatically for league events.')">
                         @csrf
                         <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white">Create fixtures</button>
                     </form>
@@ -73,8 +73,26 @@
         </div>
     </div>
 
+    @if(session('status'))
+        <div class="rounded-xl border border-secondary bg-secondary-soft px-4 py-3 text-sm text-secondary">{{ session('status') }}</div>
+    @endif
+
     @if($errors->any())
         <div class="rounded-xl border border-primary bg-primary-soft px-4 py-3 text-sm text-primary">{{ $errors->first() }}</div>
+    @endif
+
+    @if($canManage && $event->canCreateFixtures() && $event->matches->isEmpty())
+        <div class="rounded-2xl border border-secondary/40 bg-secondary-soft/40 px-4 py-4 space-y-2">
+            <div class="font-heading font-semibold text-ink">Fixtures not created yet</div>
+            <p class="text-sm text-muted">
+                This event has {{ $event->eventParticipants->count() }} players but no matches.
+                Create fixtures to show the point table and enter scores.
+            </p>
+            <form method="POST" action="{{ route('tournaments.events.start', [$tournament, $event]) }}" onsubmit="return confirm('Create fixtures for this event?')">
+                @csrf
+                <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white">Create fixtures</button>
+            </form>
+        </div>
     @endif
 
     {{-- Public fixtures diagram once registration is closed and the bracket is ready --}}
@@ -164,24 +182,41 @@
 
                     @if($canManage && $event->isRegistering())
                         <div x-show="leftView === 'players'" class="space-y-2">
-                            <p class="text-[11px] text-muted">Drag into a pool on the right. Drag back here to unassign.</p>
-                            <div class="surface-card rounded-2xl divide-y divide-slate-100 min-h-[8rem] transition"
-                                 :class="dragging && 'ring-2 ring-secondary-soft border-secondary'"
-                                 @dragover.prevent
-                                 @drop.prevent="dropOnPlayerList()">
-                                <template x-for="player in unpooledPlayers()" :key="player.user_id">
-                                    <div class="px-4 py-3 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing"
-                                         draggable="true"
-                                         @dragstart="dragStart(player)"
-                                         @dragend="dragEnd()">
-                                        <div class="text-sm font-semibold text-ink truncate" x-text="player.name"></div>
+                            @if($event->usesPools())
+                                <p class="text-[11px] text-muted">Drag into a pool on the right. Drag back here to unassign.</p>
+                                <div class="surface-card rounded-2xl divide-y divide-slate-100 min-h-[8rem] transition"
+                                     :class="dragging && 'ring-2 ring-secondary-soft border-secondary'"
+                                     @dragover.prevent
+                                     @drop.prevent="dropOnPlayerList()">
+                                    <template x-for="player in unpooledPlayers()" :key="player.user_id">
+                                        <div class="px-4 py-3 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing"
+                                             draggable="true"
+                                             @dragstart="dragStart(player)"
+                                             @dragend="dragEnd()">
+                                            <div class="text-sm font-semibold text-ink truncate" x-text="player.name"></div>
+                                        </div>
+                                    </template>
+                                    <div class="px-4 py-6 text-sm text-muted" x-show="players.length === 0">No applications yet.</div>
+                                    <div class="px-4 py-6 text-sm text-muted" x-show="players.length > 0 && unpooledPlayers().length === 0">
+                                        All players are in pools. Drag someone back here to unassign.
                                     </div>
-                                </template>
-                                <div class="px-4 py-6 text-sm text-muted" x-show="players.length === 0">No applications yet.</div>
-                                <div class="px-4 py-6 text-sm text-muted" x-show="players.length > 0 && unpooledPlayers().length === 0">
-                                    All players are in pools. Drag someone back here to unassign.
                                 </div>
-                            </div>
+                            @else
+                                <p class="text-[11px] text-muted">Complete league — everyone plays everyone. No pools.</p>
+                                <div class="surface-card rounded-2xl divide-y divide-slate-100">
+                                    <template x-for="player in players" :key="'league-' + player.user_id">
+                                        <div class="px-4 py-3 flex items-center justify-between gap-2">
+                                            <div class="text-sm font-semibold text-ink truncate" x-text="player.name"></div>
+                                            <form method="POST" :action="'{{ url('/tournaments/'.$tournament->getRouteKey().'/events/'.$event->id.'/participants') }}/' + player.user_id">
+                                                @csrf
+                                                @method('DELETE')
+                                                <button type="submit" class="text-[11px] font-semibold text-primary">Remove</button>
+                                            </form>
+                                        </div>
+                                    </template>
+                                    <div class="px-4 py-6 text-sm text-muted" x-show="players.length === 0">No applications yet.</div>
+                                </div>
+                            @endif
                         </div>
 
                         <div x-show="leftView === 'fixtures'" x-cloak class="space-y-3">
@@ -347,7 +382,7 @@
                     @endif
                 </section>
 
-                @if($canManage && $event->isRegistering())
+                @if($canManage && $event->isRegistering() && $event->usesPools())
                     <section class="space-y-3">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Tie sheet / pools</h3>
@@ -429,7 +464,7 @@
                             <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white">Save tie sheet</button>
                         </form>
                     </section>
-                @elseif($canManage)
+                @elseif($canManage && $event->usesPools())
                     <section class="space-y-3">
                         <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Pools</h3>
                         @php $byPool = $event->eventParticipants->groupBy(fn ($p) => (int) ($p->pool_number ?: 1)); @endphp
@@ -449,75 +484,198 @@
         </div>
     @endif
 
-    {{-- Live: standings --}}
-    @if($event->hasLeagueStage() && $event->showsFixtures())
-        <section class="space-y-3">
-            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Group standings</h3>
-            <div class="grid gap-4 lg:grid-cols-2">
-                @foreach($standings as $group)
-                    <div class="surface-card rounded-2xl overflow-hidden">
-                        <div class="px-4 py-2 bg-surface border-b border-theme text-xs font-bold uppercase text-secondary">
-                            Pool {{ chr(64 + $group['pool']) }}
-                        </div>
-                        <div class="overflow-x-auto">
-                            <table class="w-full text-xs">
-                                <thead>
-                                    <tr class="text-muted text-left">
-                                        <th class="px-3 py-2 font-semibold">#</th>
-                                        <th class="px-3 py-2 font-semibold">Player</th>
-                                        <th class="px-2 py-2 font-semibold text-center">P</th>
-                                        <th class="px-2 py-2 font-semibold text-center">W</th>
-                                        <th class="px-2 py-2 font-semibold text-center">L</th>
-                                        <th class="px-2 py-2 font-semibold text-center">Sets</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach($group['rows'] as $i => $row)
-                                        <tr class="border-t border-slate-100">
-                                            <td class="px-3 py-2 text-muted">{{ $i + 1 }}</td>
-                                            <td class="px-3 py-2 font-semibold text-ink">{{ $row['user']->publicName() }}</td>
-                                            <td class="px-2 py-2 text-center">{{ $row['played'] }}</td>
-                                            <td class="px-2 py-2 text-center font-bold">{{ $row['wins'] }}</td>
-                                            <td class="px-2 py-2 text-center">{{ $row['losses'] }}</td>
-                                            <td class="px-2 py-2 text-center">{{ $row['sets_for'] }}-{{ $row['sets_against'] }}</td>
-                                        </tr>
-                                    @endforeach
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                @endforeach
-            </div>
-        </section>
-
-        <section class="space-y-3">
-            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Group matches</h3>
-            @foreach($leagueMatches as $pool => $matches)
-                <div class="space-y-2">
-                    <div class="text-xs font-bold uppercase text-secondary">Pool {{ chr(64 + (int) $pool) }}</div>
-                    @foreach($matches as $match)
-                        @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
-                    @endforeach
+    {{-- Live: standings + searchable fixtures --}}
+    @if($event->showsFixtures() && $event->matches->isNotEmpty())
+        <div class="space-y-6"
+             x-data="{
+                fixtureQuery: '',
+                showCompleted: false,
+                index: @js($fixtureSearchIndex ?? []),
+                matchesQuery(id) {
+                    const q = this.fixtureQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    const row = this.index.find(item => item.id === id);
+                    if (!row) return true;
+                    const terms = q.split(/\s+/).filter(Boolean);
+                    return terms.every(term => row.search.includes(term));
+                },
+                fixtureVisible(id) {
+                    const row = this.index.find(item => item.id === id);
+                    if (!this.showCompleted && row?.completed) return false;
+                    return this.matchesQuery(id);
+                },
+                anyVisible(ids) {
+                    return ids.some(id => this.fixtureVisible(id));
+                }
+             }">
+            <section class="surface-card rounded-2xl overflow-hidden">
+                <div class="px-4 pt-3.5 pb-3 border-b border-theme/70">
+                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Find a fixture</h3>
+                    <p class="text-xs text-muted mt-1">
+                        Search by player{{ $event->usesPools() ? ', round, or pool' : ' or round' }}. Use spaces to match both sides.
+                    </p>
                 </div>
-            @endforeach
-        </section>
-    @endif
 
-    {{-- Knockouts --}}
-    @if($event->hasKnockoutStage() && $event->showsFixtures() && $knockoutRounds->isNotEmpty())
-        <section class="space-y-4">
-            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Knockout bracket</h3>
-            @foreach($knockoutRounds as $round => $matches)
-                <div class="space-y-2">
-                    <div class="text-xs font-bold uppercase text-secondary">{{ $matches->first()->round_label }}</div>
-                    <div class="grid gap-2 lg:grid-cols-2">
-                        @foreach($matches->sortBy('bracket_slot') as $match)
-                            @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                <div class="p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <button type="button"
+                            class="group inline-flex items-center gap-2.5 shrink-0 rounded-xl px-3 py-2.5 text-xs font-semibold border transition"
+                            :class="showCompleted ? 'bg-secondary-soft text-secondary border-secondary/40' : 'bg-white text-muted border-theme hover:border-secondary/40 hover:text-ink'"
+                            @click="showCompleted = !showCompleted"
+                            :aria-pressed="showCompleted.toString()">
+                        <span class="relative inline-flex h-5 w-9 shrink-0 rounded-full transition"
+                              :class="showCompleted ? 'bg-secondary' : 'bg-slate-200'">
+                            <span class="absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition"
+                                  :class="showCompleted ? 'translate-x-4' : ''"></span>
+                        </span>
+                        Show completed fixtures
+                    </button>
+
+                    <div class="relative flex-1 min-w-0">
+                        <svg class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 100-15 7.5 7.5 0 000 15z"></path>
+                        </svg>
+                        <input type="search"
+                               x-model="fixtureQuery"
+                               placeholder="Search fixtures…"
+                               class="w-full rounded-xl border border-theme bg-surface/40 pl-9 pr-9 py-2.5 text-sm placeholder:text-muted/80 focus:outline-none focus:bg-white focus:ring-2 focus:ring-secondary/25 focus:border-secondary transition">
+                        <button type="button"
+                                class="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-muted hover:text-ink hover:bg-white transition"
+                                x-show="fixtureQuery.trim() !== ''"
+                                x-cloak
+                                @click="fixtureQuery = ''"
+                                aria-label="Clear search">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            @if($event->hasLeagueStage())
+                <section class="space-y-3" x-show="fixtureQuery.trim() === ''" x-cloak>
+                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Point table</h3>
+                    <div class="{{ $event->usesPools() ? 'grid gap-4 lg:grid-cols-2' : 'space-y-4' }}">
+                        @foreach($standings as $group)
+                            <div class="surface-card rounded-2xl overflow-hidden">
+                                <div class="px-4 py-2 bg-surface border-b border-theme text-xs font-bold uppercase text-secondary">
+                                    {{ $event->usesPools() ? 'Pool '.chr(64 + $group['pool']) : 'League' }}
+                                </div>
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-xs">
+                                        <thead>
+                                            <tr class="text-muted text-left">
+                                                <th class="px-3 py-2 font-semibold">#</th>
+                                                <th class="px-3 py-2 font-semibold">Player</th>
+                                                <th class="px-2 py-2 font-semibold text-center">P</th>
+                                                <th class="px-2 py-2 font-semibold text-center">W</th>
+                                                <th class="px-2 py-2 font-semibold text-center">L</th>
+                                                <th class="px-2 py-2 font-semibold text-center">Pts</th>
+                                                <th class="px-2 py-2 font-semibold text-center">Sets</th>
+                                                <th class="px-2 py-2 font-semibold text-center" title="Match points taken–lost">MP</th>
+                                                <th class="px-2 py-2 font-semibold text-center" title="Match point difference">Diff</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach($group['rows'] as $i => $row)
+                                                @php
+                                                    $pointDiff = (int) ($row['point_diff'] ?? ($row['points_for'] - $row['points_against']));
+                                                    $diffLabel = ($pointDiff > 0 ? '+' : '').$pointDiff;
+                                                @endphp
+                                                <tr class="border-t border-slate-100">
+                                                    <td class="px-3 py-2 text-muted">{{ $i + 1 }}</td>
+                                                    <td class="px-3 py-2 font-semibold text-ink">{{ $row['user']->publicName() }}</td>
+                                                    <td class="px-2 py-2 text-center">{{ $row['played'] }}</td>
+                                                    <td class="px-2 py-2 text-center">{{ $row['wins'] }}</td>
+                                                    <td class="px-2 py-2 text-center">{{ $row['losses'] }}</td>
+                                                    <td class="px-2 py-2 text-center font-bold text-secondary">{{ $row['points'] }}</td>
+                                                    <td class="px-2 py-2 text-center">{{ $row['sets_for'] }}-{{ $row['sets_against'] }}</td>
+                                                    <td class="px-2 py-2 text-center">{{ $row['points_for'] }}-{{ $row['points_against'] }}</td>
+                                                    <td class="px-2 py-2 text-center font-semibold {{ $pointDiff > 0 ? 'text-secondary' : ($pointDiff < 0 ? 'text-primary' : 'text-muted') }}">{{ $diffLabel }}</td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
                         @endforeach
                     </div>
-                </div>
-            @endforeach
-        </section>
+                </section>
+
+                <section class="space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
+                            <span x-show="fixtureQuery.trim() === ''">{{ $event->isCompleteLeague() ? 'Fixtures' : 'Group matches' }}</span>
+                            <span x-show="fixtureQuery.trim() !== ''" x-cloak>Matching fixtures</span>
+                        </h3>
+                        <p class="text-[11px] text-muted" x-show="!showCompleted" x-cloak>Completed fixtures are hidden</p>
+                    </div>
+                    @if($event->isCompleteLeague())
+                        @php
+                            $allLeagueMatches = $event->matches
+                                ->where('stage', 'league')
+                                ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->sort_order, $m->id])
+                                ->values();
+                            $allLeagueIds = $allLeagueMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                        @endphp
+                        <div class="space-y-2" x-show="anyVisible(@js($allLeagueIds))">
+                            @foreach($allLeagueMatches as $match)
+                                <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
+                                    @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                                </div>
+                            @endforeach
+                        </div>
+                    @else
+                        @foreach($leagueMatches as $pool => $matches)
+                            @php
+                                $sortedPoolMatches = $matches
+                                    ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->sort_order, $m->id])
+                                    ->values();
+                                $poolMatchIds = $sortedPoolMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                            @endphp
+                            <div class="space-y-2" x-show="anyVisible(@js($poolMatchIds))">
+                                <div class="text-xs font-bold uppercase text-secondary">Pool {{ chr(64 + (int) $pool) }}</div>
+                                @foreach($sortedPoolMatches as $match)
+                                    <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
+                                        @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                                    </div>
+                                @endforeach
+                            </div>
+                        @endforeach
+                    @endif
+                    <div class="text-sm text-muted" x-show="!anyVisible(@js($event->matches->where('stage', 'league')->pluck('id')->map(fn ($id) => (int) $id)->values()->all()))" x-cloak>
+                        No fixtures to show{{ ' with the current filters' }}.
+                    </div>
+                </section>
+            @endif
+
+            @if($event->hasKnockoutStage() && $knockoutRounds->isNotEmpty())
+                <section class="space-y-4">
+                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Knockout bracket</h3>
+                    <p class="text-xs text-muted -mt-2">Scores can be entered on any match that already has both players, even if earlier rounds are still unfinished.</p>
+                    @foreach($knockoutRounds as $round => $matches)
+                        @php
+                            $sortedRoundMatches = $matches
+                                ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->bracket_slot ?? 0, $m->id])
+                                ->values();
+                            $roundMatchIds = $sortedRoundMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                        @endphp
+                        <div class="space-y-2" x-show="anyVisible(@js($roundMatchIds))">
+                            <div class="text-xs font-bold uppercase text-secondary">{{ $matches->first()->round_label }}</div>
+                            <div class="grid gap-2 lg:grid-cols-2">
+                                @foreach($sortedRoundMatches as $match)
+                                    <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
+                                        @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                                    </div>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endforeach
+                </section>
+            @endif
+
+            <div class="text-sm text-muted" x-show="fixtureQuery.trim() !== '' && !anyVisible(@js($event->matches->pluck('id')->map(fn ($id) => (int) $id)->values()->all()))" x-cloak>
+                No fixtures match that search.
+            </div>
+        </div>
     @endif
 
     @if($canManage && $event->isRegistering() && $event->hasKnockoutStage())

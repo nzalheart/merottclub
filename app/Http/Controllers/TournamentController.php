@@ -56,6 +56,7 @@ class TournamentController extends Controller
 
         $user = $request->user();
         $isCreator = $tournament->isCreator($user);
+        $canManage = $user instanceof User && $tournament->canBeManagedBy($user);
         $isParticipant = $tournament->hasParticipant($user);
         $appliedEventIds = $user
             ? $tournament->events
@@ -67,6 +68,7 @@ class TournamentController extends Controller
         return view('tournaments.show', compact(
             'tournament',
             'isCreator',
+            'canManage',
             'isParticipant',
             'appliedEventIds',
         ));

@@ -67,6 +67,14 @@ class Tournament extends Model
             ->orderBy('name');
     }
 
+    public function managers(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'tournament_managers')
+            ->withPivot(['appointed_by'])
+            ->withTimestamps()
+            ->orderBy('name');
+    }
+
     public function events(): HasMany
     {
         return $this->hasMany(TournamentEvent::class)->orderBy('sort_order')->orderBy('id');
@@ -85,6 +93,39 @@ class Tournament extends Model
     public function isCreator(?User $user): bool
     {
         return $user !== null && (int) $user->id === (int) $this->creator_id;
+    }
+
+    public function isTournamentManager(?User $user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+
+        if ($this->relationLoaded('managers')) {
+            return $this->managers->contains('id', $user->id);
+        }
+
+        return $this->managers()->where('users.id', $user->id)->exists();
+    }
+
+    /**
+     * Club admins/managers, the creator, or an appointed tournament manager.
+     */
+    public function canBeManagedBy(?User $user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+
+        return $user->isManager() || $this->isCreator($user) || $this->isTournamentManager($user);
+    }
+
+    /**
+     * Who may enter or edit match scores for any fixture in this tournament.
+     */
+    public function canEnterScores(?User $user): bool
+    {
+        return $this->canBeManagedBy($user);
     }
 
     public function hasParticipant(?User $user): bool

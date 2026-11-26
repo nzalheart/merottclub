@@ -26,12 +26,29 @@
         @if($summary = $match->scoreSummary())
             <div class="text-sm text-ink">{{ $summary }}</div>
         @endif
+        @if($match->scoresSavedBy || $match->scoresEditedBy)
+            <div class="text-[11px] text-muted space-y-0.5">
+                @if($match->scoresSavedBy)
+                    <div>First saved by {{ $match->scoresSavedBy->publicName() }}</div>
+                @endif
+                @if($match->scoresEditedBy && (int) $match->scores_edited_by !== (int) $match->scores_saved_by)
+                    <div>Last edited by {{ $match->scoresEditedBy->publicName() }}</div>
+                @elseif($match->scoresEditedBy && ! $match->scoresSavedBy)
+                    <div>Saved by {{ $match->scoresEditedBy->publicName() }}</div>
+                @endif
+            </div>
+        @endif
     </div>
 
     @if($canScore && $match->player1_id && $match->player2_id && ! $match->is_bye)
         <form method="POST" action="{{ route('tournaments.matches.scores', [$tournament, $event, $match]) }}" class="surface-card rounded-2xl p-4 space-y-4">
             @csrf
-            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Enter scores</h3>
+            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
+                {{ $match->hasScores() ? 'Edit scores' : 'Enter scores' }}
+            </h3>
+            @if($match->hasScores() && ($isOfficial ?? false))
+                <p class="text-xs text-muted">Officials can update this result even if later rounds have already progressed. Changing the winner clears inconsistent later fixtures.</p>
+            @endif
             @include('matches.partials.score-matrix', [
                 'editable' => true,
                 'sets' => old('sets', $match->scores ?? []),
@@ -43,7 +60,9 @@
             <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-primary text-white shadow-primary">Save score</button>
         </form>
     @elseif(! $match->player1_id || ! $match->player2_id)
-        <div class="text-sm text-muted">Waiting for players to be determined.</div>
+        <div class="text-sm text-muted">Waiting for players to be determined. Scores can still be entered on other fixtures that already have both players.</div>
+    @elseif($match->hasScores())
+        <div class="text-sm text-muted">Score saved. Only tournament managers can edit it.</div>
     @endif
 </div>
 @endsection

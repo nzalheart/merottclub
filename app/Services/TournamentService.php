@@ -39,11 +39,48 @@ class TournamentService
 
     public function assertCanManage(Tournament $tournament, User $user): void
     {
-        if ($user->isManager() || $tournament->isCreator($user)) {
+        if ($tournament->canBeManagedBy($user)) {
             return;
         }
 
-        throw new AuthorizationException('Only managers, admins, or the tournament creator can do that.');
+        throw new AuthorizationException('Only club managers, admins, the creator, or appointed tournament managers can do that.');
+    }
+
+    public function assertCanAppointManagers(Tournament $tournament, User $user): void
+    {
+        if ($user->isManager()) {
+            return;
+        }
+
+        throw new AuthorizationException('Only club managers and admins can appoint tournament managers.');
+    }
+
+    public function addTournamentManager(Tournament $tournament, User $actor, User $member): void
+    {
+        $this->assertCanAppointManagers($tournament, $actor);
+
+        if ($member->status !== 'active') {
+            throw new InvalidArgumentException('Only active members can be appointed as tournament managers.');
+        }
+
+        if ($tournament->isTournamentManager($member) || $tournament->isCreator($member)) {
+            throw new InvalidArgumentException('That person is already a tournament manager.');
+        }
+
+        $tournament->managers()->syncWithoutDetaching([
+            $member->id => ['appointed_by' => $actor->id],
+        ]);
+    }
+
+    public function removeTournamentManager(Tournament $tournament, User $actor, User $member): void
+    {
+        $this->assertCanAppointManagers($tournament, $actor);
+
+        if (! $tournament->isTournamentManager($member)) {
+            throw new InvalidArgumentException('That person is not a tournament manager.');
+        }
+
+        $tournament->managers()->detach($member->id);
     }
 
     public function assertCanView(Tournament $tournament, ?User $user): void
@@ -204,13 +241,18 @@ class TournamentService
             ];
         }
 
+        $format = $data['format'];
+        $poolCount = $format === TournamentEvent::FORMAT_LEAGUE
+            ? 1
+            : max(1, (int) ($data['pool_count'] ?? 1));
+
         return $tournament->events()->create([
             'name' => $data['name'],
-            'format' => $data['format'],
+            'format' => $format,
             'best_of_mode' => $bestOfMode,
             'best_of' => $bestOfMode === TournamentEvent::BEST_OF_FIXED ? (int) $data['best_of'] : null,
             'advanced_best_of' => $advanced,
-            'pool_count' => max(1, (int) ($data['pool_count'] ?? 1)),
+            'pool_count' => $poolCount,
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? 2)),
             'status' => TournamentEvent::STATUS_REGISTERING,
             'sort_order' => (int) ($tournament->events()->max('sort_order') ?? 0) + 1,
@@ -233,15 +275,20 @@ class TournamentService
             ];
         }
 
+        $format = $data['format'] ?? $event->format;
+        $poolCount = $format === TournamentEvent::FORMAT_LEAGUE
+            ? 1
+            : max(1, (int) ($data['pool_count'] ?? $event->pool_count ?? 1));
+
         $event->fill([
             'name' => $data['name'] ?? $event->name,
-            'format' => $data['format'] ?? $event->format,
+            'format' => $format,
             'best_of_mode' => $bestOfMode,
             'best_of' => $bestOfMode === TournamentEvent::BEST_OF_FIXED
                 ? (int) ($data['best_of'] ?? $event->best_of ?? 5)
                 : null,
             'advanced_best_of' => $advanced,
-            'pool_count' => max(1, (int) ($data['pool_count'] ?? $event->pool_count ?? 1)),
+            'pool_count' => $poolCount,
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? $event->advance_per_pool ?? 2)),
             'status' => $data['status'] ?? $event->status,
             'sort_order' => (int) ($data['sort_order'] ?? $event->sort_order),
@@ -350,6 +397,10 @@ class TournamentService
         $this->assertCanManage($event->tournament, $actor);
         $this->assertEventEditable($event);
 
+        if ($event->isCompleteLeague()) {
+            throw new InvalidArgumentException('Complete league plays everyone against everyone — pools are not used.');
+        }
+
         $players = $event->eventParticipants()->with('user')->get();
         if ($players->isEmpty()) {
             throw new InvalidArgumentException('Add players to the event first.');
@@ -415,7 +466,7 @@ class TournamentService
         $this->assertCanManage($event->tournament, $actor);
 
         if (! $event->canCreateFixtures()) {
-            throw new InvalidArgumentException('Set the event to Waiting for Fixtures before creating fixtures.');
+            throw new InvalidArgumentException('Fixtures can only be created before the event is already underway.');
         }
 
         $count = $event->eventParticipants()->count();
@@ -427,6 +478,7 @@ class TournamentService
             $event->matches()->delete();
 
             if ($event->hasLeagueStage()) {
+                $this->ensureLeaguePools($event);
                 $this->generateLeagueMatches($event);
             } else {
                 $this->ensureKnockoutSlots($event);
@@ -443,64 +495,127 @@ class TournamentService
         });
     }
 
+    /**
+     * Complete league: everyone in one group.
+     * League→knockout: snake-assign pools when any player is still unassigned.
+     */
+    protected function ensureLeaguePools(TournamentEvent $event): void
+    {
+        $participants = $event->eventParticipants()->get();
+        if ($participants->isEmpty()) {
+            return;
+        }
+
+        if ($event->isCompleteLeague()) {
+            $event->update(['pool_count' => 1]);
+            foreach ($participants as $index => $participant) {
+                $participant->update([
+                    'pool_number' => 1,
+                    'seed' => $participant->seed ?: ($index + 1),
+                ]);
+            }
+
+            return;
+        }
+
+        $allAssigned = $participants->every(
+            fn ($p) => $p->pool_number !== null && (int) $p->pool_number >= 1
+        );
+
+        if ($allAssigned) {
+            return;
+        }
+
+        $ids = $participants->pluck('user_id')->all();
+        shuffle($ids);
+        $poolCount = max(1, (int) $event->pool_count);
+
+        foreach ($ids as $index => $userId) {
+            $cycle = (int) floor($index / $poolCount);
+            $pos = $index % $poolCount;
+            $pool = $cycle % 2 === 0 ? ($pos + 1) : ($poolCount - $pos);
+
+            $event->eventParticipants()->where('user_id', $userId)->update([
+                'pool_number' => $pool,
+                'seed' => $index + 1,
+            ]);
+        }
+    }
+
     public function saveMatchScores(TournamentMatch $match, User $actor, array $sets): TournamentMatch
     {
-        $event = $match->event()->with('tournament')->firstOrFail();
-        $tournament = $event->tournament;
+        return DB::transaction(function () use ($match, $actor, $sets) {
+            $event = $match->event()->with('tournament')->firstOrFail();
+            $tournament = $event->tournament;
 
-        $allowed = $tournament->isCreator($actor)
-            || in_array($actor->id, array_filter([$match->player1_id, $match->player2_id]), true);
+            $isOfficial = $tournament->canEnterScores($actor);
+            $isPlayer = in_array($actor->id, array_filter([$match->player1_id, $match->player2_id]), true);
 
-        if (! $allowed) {
-            throw new AuthorizationException('Only the creator or match players can enter scores.');
-        }
-
-        if (! $match->isPlayable() && $match->status !== TournamentMatch::STATUS_COMPLETED) {
-            throw new InvalidArgumentException('This match is not ready for scores yet.');
-        }
-
-        $setsToWin = $match->setsToWin();
-        $normalized = [];
-        foreach ($sets as $set) {
-            $a = $set['side1_score'] ?? null;
-            $b = $set['side2_score'] ?? null;
-            if ($a === null || $a === '' || $b === null || $b === '') {
-                continue;
+            if (! $isOfficial && ! $isPlayer) {
+                throw new AuthorizationException('Only tournament managers, admins, the creator, or match players can enter scores.');
             }
-            $normalized[] = [
-                'side1_score' => (int) $a,
-                'side2_score' => (int) $b,
+
+            // Players may only enter the first score; officials can edit anytime once both sides are known.
+            if (! $isOfficial && $match->hasScores()) {
+                throw new AuthorizationException('Only tournament managers can edit a saved score.');
+            }
+
+            if (! $match->isPlayable()) {
+                throw new InvalidArgumentException('This match is not ready for scores yet (both players must be known).');
+            }
+
+            $setsToWin = $match->setsToWin();
+            $normalized = [];
+            foreach ($sets as $set) {
+                $a = $set['side1_score'] ?? null;
+                $b = $set['side2_score'] ?? null;
+                if ($a === null || $a === '' || $b === null || $b === '') {
+                    continue;
+                }
+                $normalized[] = [
+                    'side1_score' => (int) $a,
+                    'side2_score' => (int) $b,
+                ];
+            }
+
+            if (! TableTennisScoring::isValidMatchResult($normalized, $setsToWin)) {
+                throw new InvalidArgumentException('Scores are not a valid best-of-'.$match->best_of.' result.');
+            }
+
+            [$w1, $w2] = [0, 0];
+            foreach ($normalized as $set) {
+                if ($set['side1_score'] > $set['side2_score']) {
+                    $w1++;
+                } else {
+                    $w2++;
+                }
+            }
+
+            $previousWinnerId = $match->winner_id;
+            $winnerId = $w1 > $w2 ? $match->player1_id : $match->player2_id;
+
+            $payload = [
+                'scores' => $normalized,
+                'winner_id' => $winnerId,
+                'status' => TournamentMatch::STATUS_COMPLETED,
+                'scores_edited_by' => $actor->id,
             ];
-        }
 
-        if (! TableTennisScoring::isValidMatchResult($normalized, $setsToWin)) {
-            throw new InvalidArgumentException('Scores are not a valid best-of-'.$match->best_of.' result.');
-        }
-
-        [$w1, $w2] = [0, 0];
-        foreach ($normalized as $set) {
-            if ($set['side1_score'] > $set['side2_score']) {
-                $w1++;
-            } else {
-                $w2++;
+            if ($match->scores_saved_by === null) {
+                $payload['scores_saved_by'] = $actor->id;
             }
-        }
 
-        $winnerId = $w1 > $w2 ? $match->player1_id : $match->player2_id;
+            $match->update($payload);
 
-        $match->update([
-            'scores' => $normalized,
-            'winner_id' => $winnerId,
-            'status' => TournamentMatch::STATUS_COMPLETED,
-        ]);
+            if ($event->status === TournamentEvent::STATUS_FIXTURES_CREATED) {
+                $event->update(['status' => TournamentEvent::STATUS_ACTIVE]);
+            }
 
-        if ($event->status === TournamentEvent::STATUS_FIXTURES_CREATED) {
-            $event->update(['status' => TournamentEvent::STATUS_ACTIVE]);
-        }
+            $fresh = $match->fresh();
+            $this->afterMatchCompleted($fresh, $previousWinnerId);
 
-        $this->afterMatchCompleted($match->fresh());
-
-        return $match->fresh(['player1', 'player2', 'winner']);
+            return $fresh->fresh(['player1', 'player2', 'winner', 'scoresSavedBy', 'scoresEditedBy']);
+        });
     }
 
     /**
@@ -513,7 +628,10 @@ class TournamentService
             ->where('stage', TournamentMatch::STAGE_LEAGUE)
             ->get();
 
-        $byPool = $participants->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
+        // Complete league is a single table; league→knockout keeps pool groups.
+        $byPool = $event->isCompleteLeague()
+            ? collect([1 => $participants])
+            : $participants->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
         $result = [];
 
         foreach ($byPool->sortKeys() as $pool => $players) {
@@ -524,6 +642,7 @@ class TournamentService
                     'played' => 0,
                     'wins' => 0,
                     'losses' => 0,
+                    'points' => 0,
                     'sets_for' => 0,
                     'sets_against' => 0,
                     'points_for' => 0,
@@ -531,7 +650,11 @@ class TournamentService
                 ];
             }
 
-            foreach ($leagueMatches->where('pool_number', (int) $pool) as $match) {
+            $poolMatches = $event->isCompleteLeague()
+                ? $leagueMatches
+                : $leagueMatches->where('pool_number', (int) $pool);
+
+            foreach ($poolMatches as $match) {
                 if ($match->status !== TournamentMatch::STATUS_COMPLETED || $match->is_bye) {
                     continue;
                 }
@@ -560,16 +683,35 @@ class TournamentService
 
                 if ((int) $match->winner_id === (int) $match->player1_id) {
                     $stats[$match->player1_id]['wins']++;
+                    $stats[$match->player1_id]['points'] += 2;
                     $stats[$match->player2_id]['losses']++;
                 } else {
                     $stats[$match->player2_id]['wins']++;
+                    $stats[$match->player2_id]['points'] += 2;
                     $stats[$match->player1_id]['losses']++;
                 }
             }
 
-            $rows = collect($stats)->values()->sort(function ($a, $b) {
-                return [$b['wins'], $b['sets_for'] - $b['sets_against'], $b['points_for'] - $b['points_against']]
-                    <=> [$a['wins'], $a['sets_for'] - $a['sets_against'], $a['points_for'] - $a['points_against']];
+            $rows = collect($stats)->map(function (array $row) {
+                $row['point_diff'] = $row['points_for'] - $row['points_against'];
+                $row['set_diff'] = $row['sets_for'] - $row['sets_against'];
+
+                return $row;
+            })->sort(function ($a, $b) {
+                // League points → set difference → match-point difference.
+                return [
+                    $b['points'],
+                    $b['set_diff'],
+                    $b['point_diff'],
+                    $b['points_for'],
+                    $b['wins'],
+                ] <=> [
+                    $a['points'],
+                    $a['set_diff'],
+                    $a['point_diff'],
+                    $a['points_for'],
+                    $a['wins'],
+                ];
             })->values()->all();
 
             $result[] = ['pool' => (int) $pool, 'rows' => $rows];
@@ -578,11 +720,18 @@ class TournamentService
         return $result;
     }
 
-    protected function afterMatchCompleted(TournamentMatch $match): void
+    protected function afterMatchCompleted(TournamentMatch $match, mixed $previousWinnerId = null): void
     {
         $event = $match->event()->firstOrFail();
 
         if ($match->stage === TournamentMatch::STAGE_LEAGUE) {
+            // Standings are computed from completed matches — editing a score refreshes them automatically.
+            if ($event->format === TournamentEvent::FORMAT_LEAGUE_KNOCKOUT
+                && $event->matches()->where('stage', TournamentMatch::STAGE_KNOCKOUT)->exists()) {
+                // Knockout already generated; leave bracket alone when league scores are edited.
+                return;
+            }
+
             $pending = $event->matches()
                 ->where('stage', TournamentMatch::STAGE_LEAGUE)
                 ->where('status', '!=', TournamentMatch::STATUS_COMPLETED)
@@ -601,7 +750,7 @@ class TournamentService
         }
 
         if ($match->stage === TournamentMatch::STAGE_KNOCKOUT && $match->winner_id && $match->bracket_slot !== null) {
-            $this->advanceWinner($event, $match);
+            $this->advanceWinner($event, $match, $previousWinnerId);
         }
 
         $pendingKo = $event->matches()
@@ -613,6 +762,11 @@ class TournamentService
         if (! $pendingKo && $event->hasKnockoutStage()) {
             $event->update(['status' => TournamentEvent::STATUS_ENDED]);
             $this->maybeCompleteTournament($event->tournament);
+        } elseif ($event->status === TournamentEvent::STATUS_ENDED && $pendingKo) {
+            $event->update(['status' => TournamentEvent::STATUS_ACTIVE]);
+            if ($event->tournament->status === Tournament::STATUS_COMPLETED) {
+                $event->tournament->update(['status' => Tournament::STATUS_IN_PROGRESS]);
+            }
         }
     }
 
@@ -655,7 +809,7 @@ class TournamentService
         $this->generateKnockoutMatches($event);
     }
 
-    protected function advanceWinner(TournamentEvent $event, TournamentMatch $match): void
+    protected function advanceWinner(TournamentEvent $event, TournamentMatch $match, mixed $previousWinnerId = null): void
     {
         $nextSlot = (int) ceil(((int) $match->bracket_slot) / 2);
         $nextRound = (int) $match->round + 1;
@@ -671,17 +825,87 @@ class TournamentService
             return;
         }
 
+        $currentOccupant = $isPlayer1 ? $next->player1_id : $next->player2_id;
+        $winnerChanged = (int) $previousWinnerId !== (int) $match->winner_id
+            || (int) $currentOccupant !== (int) $match->winner_id;
+
         if ($isPlayer1) {
             $next->player1_id = $match->winner_id;
         } else {
             $next->player2_id = $match->winner_id;
         }
 
-        if ($next->player1_id && $next->player2_id && $next->status !== TournamentMatch::STATUS_COMPLETED) {
-            $next->status = TournamentMatch::STATUS_READY;
+        // If a later round was already scored with a different player, clear it so scores stay consistent.
+        if ($winnerChanged && $next->status === TournamentMatch::STATUS_COMPLETED) {
+            $oldNextWinner = $next->winner_id;
+            $next->scores = null;
+            $next->winner_id = null;
+            $next->scores_saved_by = null;
+            $next->scores_edited_by = null;
+            $next->status = ($next->player1_id && $next->player2_id)
+                ? TournamentMatch::STATUS_READY
+                : TournamentMatch::STATUS_PENDING;
+            $next->save();
+            $this->clearDownstreamOccupant($event, $next, $oldNextWinner);
+
+            return;
+        }
+
+        if ($next->player1_id && $next->player2_id) {
+            if ($next->status !== TournamentMatch::STATUS_COMPLETED) {
+                $next->status = TournamentMatch::STATUS_READY;
+            }
+        } else {
+            $next->status = TournamentMatch::STATUS_PENDING;
         }
 
         $next->save();
+    }
+
+    /**
+     * When an earlier winner changes, remove that player from later rounds and clear completed results.
+     */
+    protected function clearDownstreamOccupant(TournamentEvent $event, TournamentMatch $match, mixed $oldWinnerId): void
+    {
+        if (! $oldWinnerId || $match->bracket_slot === null) {
+            return;
+        }
+
+        $nextSlot = (int) ceil(((int) $match->bracket_slot) / 2);
+        $nextRound = (int) $match->round + 1;
+        $isPlayer1 = ((int) $match->bracket_slot) % 2 === 1;
+
+        $next = $event->matches()
+            ->where('stage', TournamentMatch::STAGE_KNOCKOUT)
+            ->where('round', $nextRound)
+            ->where('bracket_slot', $nextSlot)
+            ->first();
+
+        if (! $next) {
+            return;
+        }
+
+        $occupant = $isPlayer1 ? $next->player1_id : $next->player2_id;
+        if ((int) $occupant !== (int) $oldWinnerId) {
+            return;
+        }
+
+        $clearedWinner = $next->winner_id;
+
+        if ($isPlayer1) {
+            $next->player1_id = null;
+        } else {
+            $next->player2_id = null;
+        }
+
+        $next->scores = null;
+        $next->winner_id = null;
+        $next->scores_saved_by = null;
+        $next->scores_edited_by = null;
+        $next->status = TournamentMatch::STATUS_PENDING;
+        $next->save();
+
+        $this->clearDownstreamOccupant($event, $next, $clearedWinner ?: $oldWinnerId);
     }
 
     protected function maybeCompleteTournament(Tournament $tournament): void
@@ -697,9 +921,33 @@ class TournamentService
 
     protected function generateLeagueMatches(TournamentEvent $event): void
     {
-        $byPool = $event->eventParticipants()->get()->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
         $sort = 0;
         $bestOf = $event->bestOfForStage('league');
+
+        // Complete league: one round-robin across all players.
+        if ($event->isCompleteLeague()) {
+            $ids = $event->eventParticipants()->pluck('user_id')->values();
+            $n = $ids->count();
+            for ($i = 0; $i < $n; $i++) {
+                for ($j = $i + 1; $j < $n; $j++) {
+                    $event->matches()->create([
+                        'stage' => TournamentMatch::STAGE_LEAGUE,
+                        'round' => 1,
+                        'round_label' => 'League',
+                        'pool_number' => 1,
+                        'player1_id' => $ids[$i],
+                        'player2_id' => $ids[$j],
+                        'best_of' => $bestOf,
+                        'status' => TournamentMatch::STATUS_READY,
+                        'sort_order' => $sort++,
+                    ]);
+                }
+            }
+
+            return;
+        }
+
+        $byPool = $event->eventParticipants()->get()->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
 
         foreach ($byPool as $pool => $players) {
             $ids = $players->pluck('user_id')->values();

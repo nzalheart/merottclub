@@ -53,6 +53,10 @@
         @endguest
     </div>
 
+    @if(session('status'))
+        <div class="rounded-xl border border-secondary bg-secondary-soft px-4 py-3 text-sm text-secondary">{{ session('status') }}</div>
+    @endif
+
     @if($errors->any())
         <div class="rounded-xl border border-primary bg-primary-soft px-4 py-3 text-sm text-primary">{{ $errors->first() }}</div>
     @endif
@@ -104,11 +108,11 @@
                     </div>
                 </div>
             @empty
-                <div class="surface-card rounded-2xl p-6 text-sm text-muted lg:col-span-2">No events yet.{{ $isCreator ? ' Create one below.' : '' }}</div>
+                <div class="surface-card rounded-2xl p-6 text-sm text-muted lg:col-span-2">No events yet.{{ $canManage ? ' Create one below.' : '' }}</div>
             @endforelse
         </div>
 
-        @if($isCreator)
+        @if($canManage)
             <form method="POST" action="{{ route('tournaments.events.store', $tournament) }}" class="surface-card rounded-2xl p-4 space-y-3 max-w-xl"
                   x-data="{ format: '{{ old('format', 'knockout') }}', mode: '{{ old('best_of_mode', 'fixed') }}' }">
                 @csrf
@@ -126,7 +130,7 @@
                         <option value="knockout">Knockouts only</option>
                     </select>
                 </div>
-                <div class="grid grid-cols-2 gap-2">
+                <div class="grid grid-cols-2 gap-2" x-show="format !== 'league'" x-cloak>
                     <div>
                         <label class="block text-xs font-semibold text-muted mb-1">
                             <span x-text="format === 'knockout' ? 'Pools (seeding)' : 'Pools'"></span>
@@ -140,6 +144,7 @@
                                class="w-full rounded-xl border border-theme px-3 py-2 text-sm">
                     </div>
                 </div>
+                <p class="text-[11px] text-muted -mt-1" x-show="format === 'league'" x-cloak>Complete league is everyone vs everyone — no pools.</p>
                 <p class="text-[11px] text-muted -mt-1" x-show="format === 'knockout'" x-cloak>Pools keep favorites from meeting early when you randomize.</p>
                 <div>
                     <label class="block text-xs font-semibold text-muted mb-1">Match length</label>
