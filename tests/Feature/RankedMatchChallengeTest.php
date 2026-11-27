@@ -47,7 +47,7 @@ class RankedMatchChallengeTest extends TestCase
         $this->actingAs($member)
             ->get(route('player.profile', $admin))
             ->assertOk()
-            ->assertDontSee('href="'.route('matches.start', ['opponent' => $admin->id]).'"', false);
+            ->assertSee('href="'.route('matches.start', ['opponent' => $admin->id]).'"', false);
 
         $this->actingAs($member)
             ->get(route('player.profile', $member))
@@ -55,7 +55,7 @@ class RankedMatchChallengeTest extends TestCase
             ->assertDontSee('href="'.route('matches.start', ['opponent' => $member->id]).'"', false);
     }
 
-    public function test_admins_cannot_be_challenged_but_can_referee(): void
+    public function test_admins_can_be_selected_as_players_and_referees(): void
     {
         $list = $this->singlesList();
         $challenger = User::factory()->member()->create();
@@ -68,11 +68,12 @@ class RankedMatchChallengeTest extends TestCase
 
         $this->assertTrue($players->contains($opponent->id));
         $this->assertTrue($players->contains($manager->id));
-        $this->assertFalse($players->contains($admin->id));
+        $this->assertTrue($players->contains($admin->id));
         $this->assertTrue($referees->contains($admin->id));
+        $this->assertTrue($admin->canBeChallenged());
 
         $this->actingAs($challenger)
-            ->get(route('matches.start', ['opponent' => $admin->id]))
+            ->get(route('matches.start', ['opponent' => $admin->id, 'list_id' => $list->id]))
             ->assertOk()
             ->assertSee($admin->name);
 
@@ -82,9 +83,21 @@ class RankedMatchChallengeTest extends TestCase
                 'opponent_id' => $admin->id,
                 'referee_id' => $manager->id,
             ])
-            ->assertSessionHasErrors('match');
+            ->assertRedirect();
 
-        $this->assertSame(0, MatchChallenge::count());
+        $asOpponent = MatchChallenge::first();
+        $this->assertNotNull($asOpponent);
+        $this->assertTrue(
+            $asOpponent->participants()->where('user_id', $admin->id)->where('role', MatchChallengeParticipant::ROLE_OPPONENT)->exists()
+        );
+
+        $this->actingAs($admin)
+            ->post(route('matches.start.store'), [
+                'ranking_list_id' => $list->id,
+                'opponent_id' => $opponent->id,
+                'referee_id' => $admin->id,
+            ])
+            ->assertSessionHasErrors('match');
 
         $this->actingAs($challenger)
             ->post(route('matches.start.store'), [
@@ -94,9 +107,9 @@ class RankedMatchChallengeTest extends TestCase
             ])
             ->assertRedirect();
 
-        $challenge = MatchChallenge::first();
-        $this->assertNotNull($challenge);
-        $this->assertSame($admin->id, $challenge->referee_id);
+        $asReferee = MatchChallenge::query()->where('referee_id', $admin->id)->first();
+        $this->assertNotNull($asReferee);
+        $this->assertSame($admin->id, $asReferee->referee_id);
     }
 
     public function test_singles_score_is_saved_only_after_all_three_accept(): void

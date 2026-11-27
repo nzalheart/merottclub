@@ -84,12 +84,13 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
     }
 
     /**
-     * Active members and managers who can be challenged as players (admins excluded).
+     * Active members, managers, and admins who can play a ranked match.
      * Guests are intentionally excluded — ranking is not enabled for them.
      */
     public function scopeActivePlayers(Builder $query): Builder
     {
-        return $query->where('status', 'active')->whereIn('role', [self::ROLE_MEMBER, self::ROLE_MANAGER]);
+        return $query->where('status', 'active')
+            ->whereIn('role', [self::ROLE_MEMBER, self::ROLE_MANAGER, self::ROLE_ADMIN]);
     }
 
     /**
@@ -117,7 +118,8 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
 
     public function canBeChallenged(): bool
     {
-        return $this->status === 'active' && in_array($this->role, [self::ROLE_MEMBER, self::ROLE_MANAGER], true);
+        return $this->status === 'active'
+            && in_array($this->role, [self::ROLE_MEMBER, self::ROLE_MANAGER, self::ROLE_ADMIN], true);
     }
 
     public function canEnterAdmin(): bool

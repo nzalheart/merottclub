@@ -379,7 +379,7 @@ class MatchRecordResource extends Resource
     }
 
     /**
-     * Player picks for scoring: every active member and manager, never admins.
+     * Player picks for scoring: every active member, manager, and admin.
      *
      * @param  list<mixed>  $excludeRankingIds
      * @return Collection<int|string, string>
@@ -412,7 +412,7 @@ class MatchRecordResource extends Resource
     }
 
     /**
-     * Enrol every active member/manager on the list so they appear in scorekeeper selects.
+     * Enrol every active member, manager, and admin on the list so they appear in scorekeeper selects.
      */
     public static function ensureEligiblePlayersOnList(RankingList $list): void
     {

@@ -13,7 +13,7 @@ class MatchRecordPlayerOptionsTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_scoreable_player_options_include_members_and_managers_but_not_admins(): void
+    public function test_scoreable_player_options_include_members_managers_and_admins(): void
     {
         $list = RankingList::create([
             'title' => 'Club Singles',
@@ -33,14 +33,13 @@ class MatchRecordPlayerOptionsTest extends TestCase
             'status' => 'inactive',
         ]);
 
-        // Only the admin was previously enrolled — members/managers should still appear.
         PlayerRanking::findOrCreateIndividual($list, $admin->id);
 
         $options = MatchRecordResource::scoreablePlayerOptions($list->id);
 
         $this->assertTrue($options->contains(fn ($label) => str_contains($label, 'Alice Member')));
         $this->assertTrue($options->contains(fn ($label) => str_contains($label, 'Bob Manager')));
-        $this->assertFalse($options->contains(fn ($label) => str_contains($label, 'Carol Admin')));
+        $this->assertTrue($options->contains(fn ($label) => str_contains($label, 'Carol Admin')));
         $this->assertFalse($options->contains(fn ($label) => str_contains($label, 'Dana Inactive')));
 
         $this->assertDatabaseHas('player_rankings', [

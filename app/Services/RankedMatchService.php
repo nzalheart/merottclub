@@ -29,7 +29,7 @@ class RankedMatchService
             }
 
             $challenger = $this->activePlayer($challenger->id, 'You need an active membership to start a match.');
-            $opponent = $this->activePlayer($opponentId, 'Choose an active member or manager as the opponent.');
+            $opponent = $this->activePlayer($opponentId, 'Choose an active member, manager, or admin as the opponent.');
             $referee = $refereeId
                 ? $this->activeReferee($refereeId, 'Choose an active member, manager, or admin as the referee.')
                 : null;
@@ -44,8 +44,8 @@ class RankedMatchService
                     throw new InvalidArgumentException('A doubles match needs your partner and two opponents.');
                 }
 
-                $partner = $this->activePlayer($partnerId, 'Choose an active member or manager as your partner.');
-                $opponentPartner = $this->activePlayer($opponentPartnerId, 'Choose an active member or manager as the second opponent.');
+                $partner = $this->activePlayer($partnerId, 'Choose an active member, manager, or admin as your partner.');
+                $opponentPartner = $this->activePlayer($opponentPartnerId, 'Choose an active member, manager, or admin as the second opponent.');
 
                 $rows[] = $this->participantRow($partner->id, MatchChallengeParticipant::ROLE_PARTNER, 1, false);
                 $rows[] = $this->participantRow($opponentPartner->id, MatchChallengeParticipant::ROLE_OPPONENT_PARTNER, 2, false);
