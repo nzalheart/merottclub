@@ -57,8 +57,13 @@ class TournamentMatchController extends Controller
             ]);
         }
 
+        $redirectParams = [$tournament, $event];
+        if ($request->boolean('open_fixtures')) {
+            $redirectParams['open_fixtures'] = 1;
+        }
+
         return redirect()
-            ->route('tournaments.events.show', [$tournament, $event])
+            ->route('tournaments.events.show', $redirectParams)
             ->with('status', 'Match score saved.');
     }
 

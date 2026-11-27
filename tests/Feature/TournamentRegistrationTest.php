@@ -145,6 +145,7 @@ class TournamentRegistrationTest extends TestCase
         $this->get(route('tournaments.events.show', [$tournament, $event]))
             ->assertOk()
             ->assertSee('Fixtures')
+            ->assertSee('Open fixtures')
             ->assertSee($players[0]->publicName())
             ->assertSee($players[1]->publicName());
     }

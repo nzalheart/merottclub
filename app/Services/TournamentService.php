@@ -165,12 +165,10 @@ class TournamentService
             throw new InvalidArgumentException('You have already applied to this event.');
         }
 
-        $nextSlot = ((int) $event->eventParticipants()->max('bracket_slot')) + 1;
-
         $event->eventParticipants()->create([
             'user_id' => $user->id,
             'pool_number' => null,
-            'bracket_slot' => $nextSlot,
+            'bracket_slot' => null,
         ]);
     }
 
@@ -192,8 +190,8 @@ class TournamentService
     {
         $this->assertCanManage($tournament, $actor);
 
-        if ($member->status !== 'active') {
-            throw new InvalidArgumentException('Only active members can be added.');
+        if ($member->status !== 'active' || ! in_array($member->role, [User::ROLE_MEMBER, User::ROLE_MANAGER, User::ROLE_GUEST], true)) {
+            throw new InvalidArgumentException('Only active club members or guest players can be added.');
         }
 
         if ($tournament->hasParticipant($member)) {
@@ -245,6 +243,9 @@ class TournamentService
         $poolCount = $format === TournamentEvent::FORMAT_LEAGUE
             ? 1
             : max(1, (int) ($data['pool_count'] ?? 1));
+        $poolSizes = $format === TournamentEvent::FORMAT_LEAGUE
+            ? null
+            : $this->normalizePoolSizes($data['pool_sizes'] ?? null, $poolCount);
 
         return $tournament->events()->create([
             'name' => $data['name'],
@@ -253,6 +254,7 @@ class TournamentService
             'best_of' => $bestOfMode === TournamentEvent::BEST_OF_FIXED ? (int) $data['best_of'] : null,
             'advanced_best_of' => $advanced,
             'pool_count' => $poolCount,
+            'pool_sizes' => $poolSizes,
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? 2)),
             'status' => TournamentEvent::STATUS_REGISTERING,
             'sort_order' => (int) ($tournament->events()->max('sort_order') ?? 0) + 1,
@@ -279,6 +281,12 @@ class TournamentService
         $poolCount = $format === TournamentEvent::FORMAT_LEAGUE
             ? 1
             : max(1, (int) ($data['pool_count'] ?? $event->pool_count ?? 1));
+        $poolSizes = $format === TournamentEvent::FORMAT_LEAGUE
+            ? null
+            : $this->normalizePoolSizes(
+                $data['pool_sizes'] ?? $event->pool_sizes,
+                $poolCount,
+            );
 
         $event->fill([
             'name' => $data['name'] ?? $event->name,
@@ -289,6 +297,7 @@ class TournamentService
                 : null,
             'advanced_best_of' => $advanced,
             'pool_count' => $poolCount,
+            'pool_sizes' => $poolSizes,
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? $event->advance_per_pool ?? 2)),
             'status' => $data['status'] ?? $event->status,
             'sort_order' => (int) ($data['sort_order'] ?? $event->sort_order),
@@ -307,7 +316,7 @@ class TournamentService
         $existing = $event->eventParticipants()->pluck('user_id')->all();
 
         $members = User::query()
-            ->activePlayers()
+            ->tournamentEligible()
             ->whereIn('id', array_map('intval', $userIds))
             ->get()
             ->keyBy('id');
@@ -317,7 +326,7 @@ class TournamentService
             $member = $members->get($userId);
 
             if (! $member) {
-                throw new InvalidArgumentException('Only active club members can be added to an event.');
+                throw new InvalidArgumentException('Only active club members or guest players can be added to an event.');
             }
 
             if (in_array($userId, $existing, true)) {
@@ -337,6 +346,123 @@ class TournamentService
         }
     }
 
+    /**
+     * Register a guest player for a tournament and selected events.
+     *
+     * Guests cannot log in and are excluded from club rankings.
+     * Public self-application ($actor null) is limited to events still registering.
+     * Managers/admins may add guests to any event on the tournament.
+     *
+     * @param  array{name:string,email:string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $guestData
+     * @param  list<int>  $eventIds
+     */
+    public function registerGuest(Tournament $tournament, array $guestData, array $eventIds, ?User $actor = null): User
+    {
+        if ($actor) {
+            $this->assertCanManage($tournament, $actor);
+        }
+
+        if ($tournament->status === Tournament::STATUS_CANCELLED) {
+            throw new InvalidArgumentException('This tournament is cancelled.');
+        }
+
+        if (! $actor && ! $tournament->isOpenForRegistration()) {
+            throw new InvalidArgumentException('Tournament registration is closed.');
+        }
+
+        $eventIds = array_values(array_unique(array_map('intval', $eventIds)));
+
+        if ($eventIds === []) {
+            throw new InvalidArgumentException('Select at least one event to participate in.');
+        }
+
+        $events = $tournament->events()
+            ->whereIn('id', $eventIds)
+            ->get();
+
+        if ($events->count() !== count($eventIds)) {
+            throw new InvalidArgumentException('One or more selected events do not belong to this tournament.');
+        }
+
+        if (! $actor) {
+            foreach ($events as $event) {
+                if (! $event->isRegistering()) {
+                    throw new InvalidArgumentException("{$event->name} is not open for applications.");
+                }
+            }
+        }
+
+        return DB::transaction(function () use ($tournament, $guestData, $events, $actor) {
+            $guest = $this->resolveOrCreateGuest($guestData);
+
+            if (! $tournament->hasParticipant($guest)) {
+                if (! $actor && ! $tournament->isOpenForRegistration()) {
+                    throw new InvalidArgumentException('Tournament registration is closed.');
+                }
+
+                $tournament->participants()->attach($guest->id);
+            }
+
+            foreach ($events as $event) {
+                if ($event->eventParticipants()->where('user_id', $guest->id)->exists()) {
+                    continue;
+                }
+
+                $event->eventParticipants()->create([
+                    'user_id' => $guest->id,
+                    'pool_number' => null,
+                    'bracket_slot' => null,
+                ]);
+            }
+
+            return $guest;
+        });
+    }
+
+    /**
+     * @param  array{name:string,email:string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $guestData
+     */
+    protected function resolveOrCreateGuest(array $guestData): User
+    {
+        $email = strtolower(trim($guestData['email']));
+        $existing = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
+
+        if ($existing) {
+            if (! $existing->isGuest()) {
+                throw new InvalidArgumentException(
+                    'That email belongs to a club member. Please sign in to apply, or use a different email for a guest entry.'
+                );
+            }
+
+            $existing->fill([
+                'name' => $guestData['name'],
+                'phone' => array_key_exists('phone', $guestData) ? $guestData['phone'] : $existing->phone,
+                'gender' => $guestData['gender'],
+                'date_of_birth' => $guestData['date_of_birth'] ?? $existing->date_of_birth,
+                'team' => $guestData['team'] ?? $existing->team,
+                'address' => $guestData['address'] ?? $existing->address,
+                'status' => 'active',
+            ]);
+            $existing->save();
+
+            return $existing->fresh();
+        }
+
+        return User::query()->create([
+            'name' => $guestData['name'],
+            'nickname' => null,
+            'email' => $email,
+            'password' => str()->random(64),
+            'role' => User::ROLE_GUEST,
+            'phone' => $guestData['phone'] ?? null,
+            'address' => $guestData['address'] ?? null,
+            'team' => $guestData['team'] ?? null,
+            'date_of_birth' => $guestData['date_of_birth'] ?? null,
+            'gender' => $guestData['gender'],
+            'status' => 'active',
+        ]);
+    }
+
     public function removeEventParticipant(TournamentEvent $event, User $actor, User $member): void
     {
         $this->assertCanManage($event->tournament, $actor);
@@ -350,14 +476,29 @@ class TournamentService
      * Assign pool numbers and optional bracket slots.
      *
      * @param  list<array{user_id:int, pool_number?:int|null, bracket_slot?:int|null, seed?:int|null}>  $assignments
+     * @param  list<int>|null  $poolSizes
      */
-    public function saveTieSheet(TournamentEvent $event, User $actor, array $assignments, ?int $poolCount = null): void
-    {
+    public function saveTieSheet(
+        TournamentEvent $event,
+        User $actor,
+        array $assignments,
+        ?int $poolCount = null,
+        ?array $poolSizes = null,
+    ): void {
         $this->assertCanManage($event->tournament, $actor);
         $this->assertEventEditable($event);
 
+        $updates = [];
         if ($poolCount !== null) {
-            $event->update(['pool_count' => max(1, $poolCount)]);
+            $updates['pool_count'] = max(1, $poolCount);
+        }
+        if ($poolSizes !== null) {
+            $count = (int) ($updates['pool_count'] ?? $event->pool_count ?? 1);
+            $updates['pool_sizes'] = $this->normalizePoolSizes($poolSizes, $count);
+            $updates['pool_count'] = count($updates['pool_sizes']);
+        }
+        if ($updates !== []) {
+            $event->update($updates);
         }
 
         $poolCount = (int) $event->pool_count;
@@ -390,6 +531,40 @@ class TournamentService
     }
 
     /**
+     * @param  list<int|string>|null  $sizes
+     * @return list<int>|null
+     */
+    public function normalizePoolSizes(?array $sizes, int $poolCount): ?array
+    {
+        $poolCount = max(1, $poolCount);
+        if ($sizes === null) {
+            return null;
+        }
+
+        $normalized = [];
+        foreach (array_values($sizes) as $size) {
+            $n = max(0, (int) $size);
+            if ($n > 0) {
+                $normalized[] = min(64, $n);
+            }
+        }
+
+        if ($normalized === []) {
+            return null;
+        }
+
+        while (count($normalized) < $poolCount) {
+            $normalized[] = max(1, (int) round(array_sum($normalized) / max(1, count($normalized))));
+        }
+
+        if (count($normalized) > $poolCount) {
+            $normalized = array_slice($normalized, 0, $poolCount);
+        }
+
+        return array_map('intval', $normalized);
+    }
+
+    /**
      * Spread players across pools (snake), optionally shuffle within assignment.
      */
     public function randomizePools(TournamentEvent $event, User $actor, bool $shuffle = true): void
@@ -412,22 +587,51 @@ class TournamentService
         }
 
         $poolCount = max(1, (int) $event->pool_count);
+        $sizes = $event->resolvedPoolSizes(count($ids));
+        $capacity = array_map('intval', $sizes);
+        $filled = array_fill(1, $poolCount, 0);
         $assignments = [];
+
         foreach ($ids as $index => $userId) {
-            // Snake through pools: 1,2,...,N,N,...,2,1,1,...
-            $cycle = (int) floor($index / $poolCount);
-            $pos = $index % $poolCount;
-            $pool = $cycle % 2 === 0 ? ($pos + 1) : ($poolCount - $pos);
+            $pool = $this->nextPoolWithCapacity($capacity, $filled, $poolCount, $index);
+            $filled[$pool]++;
 
             $assignments[] = [
                 'user_id' => $userId,
                 'pool_number' => $pool,
                 'seed' => $index + 1,
-                'bracket_slot' => $index + 1,
+                'bracket_slot' => null,
             ];
         }
 
-        $this->saveTieSheet($event, $actor, $assignments);
+        $this->saveTieSheet($event, $actor, $assignments, $poolCount, $sizes);
+    }
+
+    /**
+     * @param  list<int>  $capacity  0-indexed sizes
+     * @param  array<int, int>  $filled  1-indexed counts
+     */
+    protected function nextPoolWithCapacity(array $capacity, array $filled, int $poolCount, int $index): int
+    {
+        // Prefer pools still under capacity; snake order among those with remaining seats.
+        $order = [];
+        $cycle = (int) floor($index / $poolCount);
+        for ($pos = 0; $pos < $poolCount; $pos++) {
+            $pool = $cycle % 2 === 0 ? ($pos + 1) : ($poolCount - $pos);
+            $order[] = $pool;
+        }
+
+        foreach ($order as $pool) {
+            $cap = $capacity[$pool - 1] ?? PHP_INT_MAX;
+            if (($filled[$pool] ?? 0) < $cap) {
+                return $pool;
+            }
+        }
+
+        // Overflow: snake assign anyway.
+        $pos = $index % $poolCount;
+
+        return $cycle % 2 === 0 ? ($pos + 1) : ($poolCount - $pos);
     }
 
     /**
@@ -529,16 +733,22 @@ class TournamentService
         $ids = $participants->pluck('user_id')->all();
         shuffle($ids);
         $poolCount = max(1, (int) $event->pool_count);
+        $sizes = $event->resolvedPoolSizes(count($ids));
+        $capacity = array_map('intval', $sizes);
+        $filled = array_fill(1, $poolCount, 0);
 
         foreach ($ids as $index => $userId) {
-            $cycle = (int) floor($index / $poolCount);
-            $pos = $index % $poolCount;
-            $pool = $cycle % 2 === 0 ? ($pos + 1) : ($poolCount - $pos);
+            $pool = $this->nextPoolWithCapacity($capacity, $filled, $poolCount, $index);
+            $filled[$pool]++;
 
             $event->eventParticipants()->where('user_id', $userId)->update([
                 'pool_number' => $pool,
                 'seed' => $index + 1,
             ]);
+        }
+
+        if ($event->pool_sizes === null) {
+            $event->update(['pool_sizes' => $sizes]);
         }
     }
 
@@ -855,10 +1065,35 @@ class TournamentService
             if ($next->status !== TournamentMatch::STATUS_COMPLETED) {
                 $next->status = TournamentMatch::STATUS_READY;
             }
-        } else {
-            $next->status = TournamentMatch::STATUS_PENDING;
+            $next->save();
+
+            return;
         }
 
+        // Odd-sized rounds: the last feeder has no sibling, so this next match is a bye.
+        $prevMaxSlot = (int) $event->matches()
+            ->where('stage', TournamentMatch::STAGE_KNOCKOUT)
+            ->where('round', (int) $match->round)
+            ->max('bracket_slot');
+        $siblingSlot = $isPlayer1
+            ? ((int) $match->bracket_slot) + 1
+            : ((int) $match->bracket_slot) - 1;
+        $hasSiblingFeeder = $siblingSlot >= 1 && $siblingSlot <= $prevMaxSlot;
+
+        if (! $hasSiblingFeeder && $next->winner_id === null) {
+            $solo = $next->player1_id ?: $next->player2_id;
+            if ($solo) {
+                $next->is_bye = true;
+                $next->winner_id = $solo;
+                $next->status = TournamentMatch::STATUS_COMPLETED;
+                $next->save();
+                $this->advanceWinner($event, $next);
+
+                return;
+            }
+        }
+
+        $next->status = TournamentMatch::STATUS_PENDING;
         $next->save();
     }
 
@@ -993,12 +1228,18 @@ class TournamentService
         }
 
         $maxSlot = (int) $players->keys()->max();
-        $bracketSize = $this->nextPowerOfTwo(max(2, $maxSlot));
-        $rounds = (int) log($bracketSize, 2);
+        $bracketSize = max(2, $maxSlot);
+        if ($bracketSize % 2 === 1) {
+            $bracketSize++;
+        }
+
+        $roundMatchCounts = $this->knockoutRoundMatchCounts($bracketSize);
+        $totalRounds = count($roundMatchCounts);
         $sort = (int) $event->matches()->max('sort_order') + 1;
 
         // First round
-        for ($slot = 1; $slot <= $bracketSize / 2; $slot++) {
+        $firstRoundMatches = $roundMatchCounts[0];
+        for ($slot = 1; $slot <= $firstRoundMatches; $slot++) {
             $leftSlot = ($slot * 2) - 1;
             $rightSlot = $slot * 2;
             $p1 = $players->get($leftSlot)?->user_id;
@@ -1015,9 +1256,9 @@ class TournamentService
                 $status = TournamentMatch::STATUS_COMPLETED;
             }
 
-            $label = $this->knockoutRoundLabel(1, $rounds);
+            $label = $this->knockoutRoundLabelFromMatchCount($firstRoundMatches, $totalRounds, 1);
 
-            $match = $event->matches()->create([
+            $event->matches()->create([
                 'stage' => TournamentMatch::STAGE_KNOCKOUT,
                 'round' => 1,
                 'round_label' => $label,
@@ -1026,27 +1267,23 @@ class TournamentService
                 'player2_id' => $p2,
                 'winner_id' => $winner,
                 'is_bye' => $isBye,
-                'best_of' => $event->bestOfForStage($this->stageKeyForKnockoutRound(1, $rounds)),
+                'best_of' => $event->bestOfForStage($this->stageKeyForKnockoutRound(1, $totalRounds)),
                 'status' => $status,
                 'sort_order' => $sort++,
             ]);
-
-            if ($isBye && $winner) {
-                // Placeholder advance handled after all round-1 created via loop below
-            }
         }
 
-        // Later rounds empty shells
-        for ($round = 2; $round <= $rounds; $round++) {
-            $matchesInRound = (int) ($bracketSize / (2 ** $round));
-            $label = $this->knockoutRoundLabel($round, $rounds);
+        // Later rounds empty shells (supports non-power-of-two first rounds via ceil-halving)
+        for ($round = 2; $round <= $totalRounds; $round++) {
+            $matchesInRound = $roundMatchCounts[$round - 1];
+            $label = $this->knockoutRoundLabelFromMatchCount($matchesInRound, $totalRounds, $round);
             for ($slot = 1; $slot <= $matchesInRound; $slot++) {
                 $event->matches()->create([
                     'stage' => TournamentMatch::STAGE_KNOCKOUT,
                     'round' => $round,
                     'round_label' => $label,
                     'bracket_slot' => $slot,
-                    'best_of' => $event->bestOfForStage($this->stageKeyForKnockoutRound($round, $rounds)),
+                    'best_of' => $event->bestOfForStage($this->stageKeyForKnockoutRound($round, $totalRounds)),
                     'status' => TournamentMatch::STATUS_PENDING,
                     'sort_order' => $sort++,
                 ]);
@@ -1063,6 +1300,39 @@ class TournamentService
         foreach ($byeMatches as $byeMatch) {
             $this->advanceWinner($event, $byeMatch);
         }
+    }
+
+    /**
+     * @return list<int> match counts per round, ending with 1 (final)
+     */
+    protected function knockoutRoundMatchCounts(int $bracketSize): array
+    {
+        $counts = [];
+        $matches = max(1, intdiv(max(2, $bracketSize), 2));
+        while (true) {
+            $counts[] = $matches;
+            if ($matches <= 1) {
+                break;
+            }
+            $matches = (int) ceil($matches / 2);
+        }
+
+        return $counts;
+    }
+
+    protected function knockoutRoundLabelFromMatchCount(int $matchCount, int $totalRounds, int $round): string
+    {
+        if ($matchCount <= 1 || $round === $totalRounds) {
+            return 'Final';
+        }
+        if ($matchCount === 2) {
+            return 'Semi-finals';
+        }
+        if ($matchCount === 4) {
+            return 'Quarter-finals';
+        }
+
+        return 'Round of '.($matchCount * 2);
     }
 
     /**

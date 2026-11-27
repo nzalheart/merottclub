@@ -69,10 +69,21 @@ class TournamentEventController extends Controller
         $hasApplied = $user
             ? $event->eventParticipants->contains('user_id', $user->id)
             : false;
-        $memberDirectory = $canManage && $event->isRegistering()
-            ? User::query()->activePlayers()->orderBy('name')->get()
-            : collect();
         $appliedUserIds = $event->eventParticipants->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+        $memberDirectory = collect();
+        if ($canManage && $event->isRegistering()) {
+            // Members/managers + guest players. Applied guests/members float to the top.
+            $memberDirectory = User::query()
+                ->tournamentEligible()
+                ->orderBy('name')
+                ->get()
+                ->sortBy([
+                    fn (User $user) => in_array((int) $user->id, $appliedUserIds, true) ? 0 : 1,
+                    fn (User $user) => $user->isGuest() ? 0 : 1,
+                    fn (User $user) => mb_strtolower($user->name),
+                ])
+                ->values();
+        }
 
         $knockoutRounds = $event->matches
             ->where('stage', 'knockout')
@@ -183,6 +194,8 @@ class TournamentEventController extends Controller
 
         $data = $request->validate([
             'pool_count' => ['nullable', 'integer', 'min:1', 'max:16'],
+            'pool_sizes' => ['nullable', 'array', 'max:16'],
+            'pool_sizes.*' => ['integer', 'min:1', 'max:64'],
             'assignments' => ['required', 'array'],
             'assignments.*.user_id' => ['required', 'integer'],
             'assignments.*.pool_number' => ['nullable', 'integer', 'min:0'],
@@ -195,6 +208,7 @@ class TournamentEventController extends Controller
                 $request->user(),
                 $data['assignments'],
                 $data['pool_count'] ?? null,
+                $data['pool_sizes'] ?? null,
             );
 
             return redirect()

@@ -37,7 +37,7 @@ class ResetPassword extends BaseResetPassword
         $status = Password::broker(Filament::getAuthPasswordBroker())->reset(
             $this->getCredentialsFromFormData($data),
             function (CanResetPassword | Model | Authenticatable $user) use ($data, &$canSignIn) {
-                if (! $user instanceof User || $user->status !== 'active') {
+                if (! $user instanceof User || ! $user->canLogin()) {
                     $canSignIn = false;
 
                     return;

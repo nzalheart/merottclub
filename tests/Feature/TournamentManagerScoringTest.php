@@ -69,12 +69,13 @@ class TournamentManagerScoringTest extends TestCase
 
         $this->actingAs($tm)
             ->post(route('tournaments.matches.scores', [$tournament, $event, $match]), [
+                'open_fixtures' => 1,
                 'sets' => [
                     ['side1_score' => 11, 'side2_score' => 5],
                     ['side1_score' => 11, 'side2_score' => 7],
                 ],
             ])
-            ->assertRedirect(route('tournaments.events.show', [$tournament, $event]));
+            ->assertRedirect(route('tournaments.events.show', [$tournament, $event, 'open_fixtures' => 1]));
 
         $match->refresh();
         $this->assertSame(TournamentMatch::STATUS_COMPLETED, $match->status);

@@ -62,4 +62,15 @@ class UserFactory extends Factory
             'status' => 'active',
         ]);
     }
+
+    public function guest(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'role' => User::ROLE_GUEST,
+            'status' => 'active',
+            'nickname' => null,
+            'team' => fake()->optional(0.7)->company(),
+            'password' => Hash::make(Str::random(64)),
+        ]);
+    }
 }

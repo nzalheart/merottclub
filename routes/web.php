@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\GuestTournamentApplicationController;
 use App\Http\Controllers\MembershipApplicationController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PublicRankingController;
@@ -35,6 +36,8 @@ Route::middleware('auth')->group(function () {
     Route::post('/tournaments/{tournament}/leave', [TournamentController::class, 'leave'])->name('tournaments.leave');
     Route::post('/tournaments/{tournament}/participants', [TournamentController::class, 'addParticipant'])->name('tournaments.participants.add');
     Route::delete('/tournaments/{tournament}/participants/{user}', [TournamentController::class, 'removeParticipant'])->name('tournaments.participants.remove');
+    Route::post('/tournaments/{tournament}/guests', [GuestTournamentApplicationController::class, 'storeForManager'])
+        ->name('tournaments.guests.store');
 
     Route::post('/tournaments/{tournament}/events', [TournamentEventController::class, 'store'])->name('tournaments.events.store');
     Route::post('/tournaments/{tournament}/events/{event}/apply', [TournamentEventController::class, 'apply'])->name('tournaments.events.apply');
@@ -49,6 +52,9 @@ Route::middleware('auth')->group(function () {
 });
 Route::get('/tournaments', [TournamentController::class, 'index'])->name('tournaments.index');
 Route::get('/tournaments/{tournament}', [TournamentController::class, 'show'])->name('tournaments.show');
+Route::post('/tournaments/{tournament}/guest-apply', [GuestTournamentApplicationController::class, 'store'])
+    ->middleware('throttle:8,1')
+    ->name('tournaments.guests.apply');
 Route::get('/tournaments/{tournament}/events/{event}', [TournamentEventController::class, 'show'])->name('tournaments.events.show');
 Route::get('/tournaments/{tournament}/events/{event}/matches/{match}', [TournamentMatchController::class, 'show'])->name('tournaments.matches.show');
 Route::get('/matches', [PublicRankingController::class, 'matches'])->name('matches');

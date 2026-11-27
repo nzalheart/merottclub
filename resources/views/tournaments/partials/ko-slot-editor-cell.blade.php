@@ -1,6 +1,6 @@
 {{-- Alpine context: expects slotMeta = { slot, player } on parent tieSheet() --}}
 @php $mirrorRight = (bool) ($mirrorRight ?? false); @endphp
-<div class="relative flex items-center gap-2 rounded-xl border border-theme bg-white px-3 py-2 min-h-[2.75rem] transition duration-300 {{ $mirrorRight ? 'flex-row-reverse' : '' }}"
+<div class="relative flex items-center gap-2 rounded-xl border border-theme bg-white px-3 py-2.5 min-h-[3rem] transition duration-300 touch-manipulation {{ $mirrorRight ? 'flex-row-reverse' : '' }}"
      :class="[
         slotDropClasses(slotMeta.slot, slotMeta.player),
         slotPicker === slotMeta.slot ? 'z-30 ring-2 ring-secondary border-secondary' : 'z-0',
@@ -9,34 +9,48 @@
      @dragover.prevent="setDropTargetSlot(slotMeta.slot)"
      @drop.prevent="dropOnSlot(slotMeta.slot)"
      @click.outside="slotPicker === slotMeta.slot && closeSlotPicker()">
-    <span class="text-[10px] font-bold text-muted w-8 shrink-0 {{ $mirrorRight ? 'text-right' : '' }}"
+    <span class="text-[10px] font-bold text-muted w-7 shrink-0 {{ $mirrorRight ? 'text-right' : '' }}"
           x-text="'S' + slotMeta.slot"></span>
 
     <div class="flex-1 min-w-0 relative">
         <template x-if="slotPicker !== slotMeta.slot && slotMeta.player">
             <div class="flex items-center gap-2 {{ $mirrorRight ? 'flex-row-reverse' : '' }}">
                 <button type="button"
-                        class="flex-1 text-sm font-semibold text-ink truncate cursor-text {{ $mirrorRight ? 'text-right' : 'text-left' }}"
+                        class="flex-1 text-sm font-semibold text-ink truncate cursor-text py-0.5 {{ $mirrorRight ? 'text-right' : 'text-left' }}"
                         @click="openSlotPicker(slotMeta.slot)"
                         x-text="slotMeta.player.name"></button>
-                <div class="w-3 h-3 shrink-0 rounded-full border border-theme cursor-grab active:cursor-grabbing"
+                <div class="w-4 h-4 shrink-0 rounded-full border border-theme cursor-grab active:cursor-grabbing"
                      draggable="true"
                      title="Drag to move"
                      @dragstart="dragStart(slotMeta.player)"
                      @dragend="dragEnd()"></div>
                 <button type="button"
-                        class="text-[11px] font-semibold text-muted hover:text-primary shrink-0"
+                        class="text-sm font-semibold text-muted hover:text-primary shrink-0 px-1"
                         @click="clearSlot(slotMeta.slot)"
                         title="Clear slot">×</button>
             </div>
         </template>
 
-        <template x-if="slotPicker !== slotMeta.slot && !slotMeta.player">
+        <template x-if="slotPicker !== slotMeta.slot && !slotMeta.player && isByeSlot(slotMeta.slot)">
+            <div class="flex items-center gap-2 {{ $mirrorRight ? 'flex-row-reverse' : '' }}">
+                <button type="button"
+                        class="flex-1 text-xs font-bold uppercase tracking-wide text-secondary py-0.5 {{ $mirrorRight ? 'text-right' : 'text-left' }}"
+                        @click="openSlotPicker(slotMeta.slot)">
+                    BYE
+                </button>
+                <button type="button"
+                        class="text-sm font-semibold text-muted hover:text-primary shrink-0 px-1"
+                        @click="clearByeSlot(slotMeta.slot)"
+                        title="Clear bye">×</button>
+            </div>
+        </template>
+
+        <template x-if="slotPicker !== slotMeta.slot && !slotMeta.player && !isByeSlot(slotMeta.slot)">
             <button type="button"
-                    class="w-full text-xs text-muted italic {{ $mirrorRight ? 'text-right' : 'text-left' }}"
+                    class="w-full text-xs text-muted italic py-0.5 {{ $mirrorRight ? 'text-right' : 'text-left' }}"
                     :class="dropTargetSlot === slotMeta.slot ? 'text-secondary' : ''"
                     @click="openSlotPicker(slotMeta.slot)">
-                Type to add player / BYE
+                Tap to add player / BYE
             </button>
         </template>
 
@@ -53,6 +67,11 @@
                        @keydown.arrow-down.prevent="nudgeSlotHighlight(1)"
                        @keydown.arrow-up.prevent="nudgeSlotHighlight(-1)">
                 <div class="absolute {{ $mirrorRight ? 'right-0' : 'left-0' }} top-[calc(100%+0.4rem)] z-40 w-full min-w-[14rem] max-h-56 overflow-y-auto rounded-xl border border-theme bg-white shadow-lg">
+                    <button type="button"
+                            class="w-full px-3 py-2 text-left text-sm font-semibold text-secondary border-b border-theme hover:bg-secondary-soft"
+                            @mousedown.prevent="markSlotAsBye(slotMeta.slot)">
+                        Place BYE here
+                    </button>
                     <template x-for="group in filteredSlotGroups()" :key="'g-' + slotMeta.slot + '-' + group.key">
                         <div>
                             <div class="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wide text-muted bg-surface sticky top-0"

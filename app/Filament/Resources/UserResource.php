@@ -39,7 +39,9 @@ class UserResource extends Resource
 
     public static function getEloquentQuery(): Builder
     {
-        return parent::getEloquentQuery()->whereNotIn('status', ['pending', 'rejected']);
+        return parent::getEloquentQuery()
+            ->whereNotIn('status', ['pending', 'rejected'])
+            ->where('role', '!=', User::ROLE_GUEST);
     }
 
     public static function form(Form $form): Form

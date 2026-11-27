@@ -29,7 +29,7 @@ class RequestPasswordReset extends BaseRequestPasswordReset
         $status = Password::broker(Filament::getAuthPasswordBroker())->sendResetLink(
             $this->getCredentialsFromFormData($data),
             function (CanResetPassword $user, string $token): void {
-                if (! $user instanceof User || $user->status !== 'active') {
+                if (! $user instanceof User || ! $user->canLogin()) {
                     return;
                 }
 

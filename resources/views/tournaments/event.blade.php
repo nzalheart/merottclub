@@ -6,17 +6,19 @@
 @php
     $participantsJson = $event->eventParticipants->map(fn ($p) => [
         'user_id' => $p->user_id,
-        'name' => $p->user->publicName(),
+        'name' => $p->user?->publicName() ?? 'Player',
         'pool_number' => $p->pool_number ? (int) $p->pool_number : 0,
         'bracket_slot' => (int) ($p->bracket_slot ?: 0),
+        'guest' => (bool) $p->user?->isGuest(),
     ])->values();
 
     $memberOptions = ($canManage && $event->isRegistering())
         ? $memberDirectory->map(fn ($member) => [
             'id' => (int) $member->id,
             'name' => $member->publicName(),
-            'search' => mb_strtolower($member->name.' '.$member->nickname.' '.$member->publicName()),
+            'search' => mb_strtolower($member->name.' '.$member->nickname.' '.$member->team.' '.$member->phone.' '.$member->publicName()),
             'applied' => in_array((int) $member->id, $appliedUserIds, true),
+            'guest' => $member->isGuest(),
         ])->values()
         : collect();
 @endphp
@@ -25,13 +27,17 @@
      x-data="tieSheet({
         players: @js($participantsJson),
         poolCount: {{ (int) $event->pool_count }},
-        editable: {{ $canManage && $event->isRegistering() ? 'true' : 'false' }},
+        poolSizes: @js($event->resolvedPoolSizes($event->eventParticipants->count() ?: max(2, (int) $event->pool_count * 4))),
+        editable: {{ $canManage && $event->canCreateFixtures() ? 'true' : 'false' }},
         knockoutOnly: {{ $event->format === \App\Models\TournamentEvent::FORMAT_KNOCKOUT ? 'true' : 'false' }},
+        leagueKnockout: {{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? 'true' : 'false' }},
         members: @js($memberOptions),
         csrfToken: @js(csrf_token()),
         addParticipantUrl: @js(route('tournaments.events.participants.add', [$tournament, $event])),
         removeParticipantUrl: @js(url('/tournaments/'.$tournament->getRouteKey().'/events/'.$event->id.'/participants')),
-        tieSheetUrl: @js(route('tournaments.events.tiesheet', [$tournament, $event]))
+        tieSheetUrl: @js(route('tournaments.events.tiesheet', [$tournament, $event])),
+        startEventUrl: @js(route('tournaments.events.start', [$tournament, $event])),
+        eventShowUrl: @js(route('tournaments.events.show', [$tournament, $event])),
      })"
      @keydown.escape.window="handleEscape()">
     <div>
@@ -47,27 +53,39 @@
                     ])
                 </div>
             </div>
-            <div class="flex flex-wrap gap-2">
+            <div class="flex flex-wrap gap-2 w-full sm:w-auto">
                 @auth
                     @if($event->isRegistering())
                         @if($hasApplied)
-                            <form method="POST" action="{{ route('tournaments.events.withdraw', [$tournament, $event]) }}">
+                            <form method="POST" action="{{ route('tournaments.events.withdraw', [$tournament, $event]) }}" class="flex-1 sm:flex-none">
                                 @csrf
-                                <button class="px-4 py-2 rounded-xl text-sm font-semibold border border-primary text-primary">Revoke application</button>
+                                <button class="w-full px-4 py-2.5 rounded-xl text-sm font-semibold border border-primary text-primary">Revoke application</button>
                             </form>
                         @else
-                            <form method="POST" action="{{ route('tournaments.events.apply', [$tournament, $event]) }}">
+                            <form method="POST" action="{{ route('tournaments.events.apply', [$tournament, $event]) }}" class="flex-1 sm:flex-none">
                                 @csrf
-                                <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-primary text-white shadow-primary">Apply to play</button>
+                                <button class="w-full px-4 py-2.5 rounded-xl text-sm font-semibold bg-primary text-white shadow-primary">Apply to play</button>
                             </form>
                         @endif
                     @endif
                 @endauth
                 @if($canManage && $event->canCreateFixtures())
-                    <form method="POST" action="{{ route('tournaments.events.start', [$tournament, $event]) }}" onsubmit="return confirm('Create fixtures for this event? Unassigned players will be placed into pools automatically for league events.')">
-                        @csrf
-                        <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white">Create fixtures</button>
-                    </form>
+                    @if($event->hasKnockoutStage())
+                        <button type="button"
+                                class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-sm font-semibold bg-secondary text-white inline-flex items-center justify-center gap-1.5"
+                                @click="openEditor()">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"></path></svg>
+                            Fixtures
+                        </button>
+                    @else
+                        <form method="POST"
+                              action="{{ route('tournaments.events.start', [$tournament, $event]) }}"
+                              class="flex-1 sm:flex-none"
+                              onsubmit="return confirm('Create fixtures for this complete league?')">
+                            @csrf
+                            <button class="w-full px-4 py-2.5 rounded-xl text-sm font-semibold bg-secondary text-white">Fixtures</button>
+                        </form>
+                    @endif
                 @endif
             </div>
         </div>
@@ -86,18 +104,34 @@
             <div class="font-heading font-semibold text-ink">Fixtures not created yet</div>
             <p class="text-sm text-muted">
                 This event has {{ $event->eventParticipants->count() }} players but no matches.
-                Create fixtures to show the point table and enter scores.
+                @if($event->hasKnockoutStage())
+                    Open Fixtures to set league groups and seats, then Save to create round-robin matches.
+                @else
+                    Open Fixtures to generate the league matches.
+                @endif
             </p>
-            <form method="POST" action="{{ route('tournaments.events.start', [$tournament, $event]) }}" onsubmit="return confirm('Create fixtures for this event?')">
-                @csrf
-                <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white">Create fixtures</button>
-            </form>
+            @if($event->hasKnockoutStage())
+                <button type="button"
+                        class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white inline-flex items-center gap-1.5"
+                        @click="openEditor()">
+                    Fixtures
+                </button>
+            @else
+                <form method="POST" action="{{ route('tournaments.events.start', [$tournament, $event]) }}" onsubmit="return confirm('Create fixtures for this complete league?')">
+                    @csrf
+                    <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white">Fixtures</button>
+                </form>
+            @endif
         </div>
     @endif
 
     {{-- Public fixtures diagram once registration is closed and the bracket is ready --}}
     @if($event->fixturesArePublic())
-        @include('tournaments.partials.fixture-diagram', ['event' => $event])
+        @include('tournaments.partials.fixture-diagram', [
+            'event' => $event,
+            'tournament' => $tournament,
+            'canEnterScores' => $canEnterScores ?? false,
+        ])
     @endif
 
     {{-- Before fixtures: add players, then roster + pools --}}
@@ -111,7 +145,7 @@
                             :aria-expanded="directoryOpen">
                         <div>
                             <div class="text-xs uppercase tracking-wider text-muted font-semibold">Add player</div>
-                            <div class="text-sm text-ink mt-0.5" x-text="directoryOpen ? 'Hide member list' : 'Show member list to add or remove players'"></div>
+                            <div class="text-sm text-ink mt-0.5" x-text="directoryOpen ? 'Hide player list' : 'Show members and guests to add or remove players'"></div>
                         </div>
                         <svg class="w-5 h-5 text-muted shrink-0 transition-transform" :class="directoryOpen && 'rotate-180'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
@@ -121,7 +155,7 @@
                     <div x-show="directoryOpen" x-cloak class="space-y-3">
                         <input type="search"
                                x-model="directoryQuery"
-                               placeholder="Search members…"
+                               placeholder="Search members or guests…"
                                class="w-full sm:w-72 rounded-xl border border-theme px-3 py-2 text-sm">
                         <div class="surface-card rounded-2xl p-4 max-h-72 overflow-y-auto">
                             <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -129,7 +163,10 @@
                                     <div class="px-3.5 py-3 flex items-center justify-between gap-2 rounded-xl border border-theme bg-surface/60 hover:bg-surface">
                                         <div class="min-w-0">
                                             <div class="text-sm font-semibold text-ink truncate" x-text="member.name"></div>
-                                            <div class="text-[10px] uppercase font-bold text-secondary" x-show="member.applied">Applied</div>
+                                            <div class="flex flex-wrap gap-2 mt-0.5">
+                                                <div class="text-[10px] uppercase font-bold text-muted" x-show="member.guest">Guest</div>
+                                                <div class="text-[10px] uppercase font-bold text-secondary" x-show="member.applied">Applied</div>
+                                            </div>
                                         </div>
                                         <template x-if="!member.applied">
                                             <button type="button"
@@ -157,210 +194,38 @@
             @endif
 
             <div class="grid gap-6 lg:grid-cols-2">
-                <section class="space-y-3">
+                <section class="space-y-3 min-w-0">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
-                            <span x-show="leftView === 'players'">
-                                Event players
-                                (<span x-text="players.length">{{ $event->eventParticipants->count() }}</span>)
-                            </span>
-                            <span x-show="leftView === 'fixtures'" x-cloak>Fixture view</span>
+                            Event players
+                            (<span x-text="players.length">{{ $event->eventParticipants->count() }}</span>)
                         </h3>
-                        @if($canManage && $event->isRegistering() && $event->format === \App\Models\TournamentEvent::FORMAT_KNOCKOUT)
-                            <div class="inline-flex rounded-lg border border-theme overflow-hidden text-[11px] font-semibold">
-                                <button type="button"
-                                        class="px-2.5 py-1.5 transition"
-                                        :class="leftView === 'players' ? 'pill-active' : 'pill-idle'"
-                                        @click="leftView = 'players'">Players</button>
-                                <button type="button"
-                                        class="px-2.5 py-1.5 transition border-l border-theme"
-                                        :class="leftView === 'fixtures' ? 'pill-active' : 'pill-idle'"
-                                        @click="showFixtures()">Fixtures</button>
-                            </div>
-                        @endif
                     </div>
 
                     @if($canManage && $event->isRegistering())
-                        <div x-show="leftView === 'players'" class="space-y-2">
-                            @if($event->usesPools())
-                                <p class="text-[11px] text-muted">Drag into a pool on the right. Drag back here to unassign.</p>
-                                <div class="surface-card rounded-2xl divide-y divide-slate-100 min-h-[8rem] transition"
-                                     :class="dragging && 'ring-2 ring-secondary-soft border-secondary'"
-                                     @dragover.prevent
-                                     @drop.prevent="dropOnPlayerList()">
-                                    <template x-for="player in unpooledPlayers()" :key="player.user_id">
-                                        <div class="px-4 py-3 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing"
-                                             draggable="true"
-                                             @dragstart="dragStart(player)"
-                                             @dragend="dragEnd()">
+                        <div class="space-y-2">
+                            <p class="text-[11px] text-muted">
+                                @if($event->isCompleteLeague())
+                                    Complete league — everyone plays everyone.
+                                @else
+                                    Registered players for this event. Use Fixtures → Pools / slots, then Save to create the draw.
+                                @endif
+                            </p>
+                            <div class="surface-card rounded-2xl divide-y divide-slate-100">
+                                <template x-for="player in players" :key="'roster-' + player.user_id">
+                                    <div class="px-4 py-3 flex items-center justify-between gap-2">
+                                        <div class="min-w-0">
                                             <div class="text-sm font-semibold text-ink truncate" x-text="player.name"></div>
+                                            <div class="text-[10px] uppercase font-bold text-muted" x-show="player.guest">Guest</div>
                                         </div>
-                                    </template>
-                                    <div class="px-4 py-6 text-sm text-muted" x-show="players.length === 0">No applications yet.</div>
-                                    <div class="px-4 py-6 text-sm text-muted" x-show="players.length > 0 && unpooledPlayers().length === 0">
-                                        All players are in pools. Drag someone back here to unassign.
+                                        <form method="POST" :action="'{{ url('/tournaments/'.$tournament->getRouteKey().'/events/'.$event->id.'/participants') }}/' + player.user_id">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="text-[11px] font-semibold text-primary">Remove</button>
+                                        </form>
                                     </div>
-                                </div>
-                            @else
-                                <p class="text-[11px] text-muted">Complete league — everyone plays everyone. No pools.</p>
-                                <div class="surface-card rounded-2xl divide-y divide-slate-100">
-                                    <template x-for="player in players" :key="'league-' + player.user_id">
-                                        <div class="px-4 py-3 flex items-center justify-between gap-2">
-                                            <div class="text-sm font-semibold text-ink truncate" x-text="player.name"></div>
-                                            <form method="POST" :action="'{{ url('/tournaments/'.$tournament->getRouteKey().'/events/'.$event->id.'/participants') }}/' + player.user_id">
-                                                @csrf
-                                                @method('DELETE')
-                                                <button type="submit" class="text-[11px] font-semibold text-primary">Remove</button>
-                                            </form>
-                                        </div>
-                                    </template>
-                                    <div class="px-4 py-6 text-sm text-muted" x-show="players.length === 0">No applications yet.</div>
-                                </div>
-                            @endif
-                        </div>
-
-                        <div x-show="leftView === 'fixtures'" x-cloak class="space-y-3">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <p class="text-[11px] text-muted">Type in a slot to search players by name or pool, drag to place/swap, or generate slots.</p>
-                                <div class="flex flex-wrap gap-2">
-                                    <button type="button"
-                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle inline-flex items-center gap-1.5"
-                                            @click="openEditor()">
-                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"></path></svg>
-                                        Full screen
-                                    </button>
-                                    <button type="button"
-                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
-                                            @click="randomizeKoSlots()"
-                                            x-text="hasMultiplePools() ? 'Generate from pools' : 'Generate slots'">
-                                        Generate slots
-                                    </button>
-                                    <button type="button"
-                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
-                                            @click="autocompleteKoSlots()">
-                                        Autocomplete
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div class="surface-card rounded-2xl p-3 space-y-2">
-                                <div class="flex items-center justify-between gap-2">
-                                    <div class="text-[10px] uppercase font-bold tracking-wide text-muted">Players to place</div>
-                                    <div class="text-[10px] text-muted">
-                                        <span x-text="unassignedPlayers().length"></span> unassigned
-                                    </div>
-                                </div>
-                                <div class="flex flex-wrap gap-2 min-h-[2rem]">
-                                    <template x-for="player in unassignedPlayers()" :key="'u-' + player.user_id">
-                                        <div class="px-2.5 py-1.5 rounded-lg border border-theme bg-white text-xs font-semibold text-ink cursor-grab active:cursor-grabbing"
-                                             draggable="true"
-                                             @dragstart="dragStart(player)"
-                                             @dragend="dragEnd()"
-                                             x-text="player.name"></div>
-                                    </template>
-                                    <div class="text-[11px] text-muted py-1" x-show="unassignedPlayers().length === 0">
-                                        All players are in slots.
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="surface-card rounded-2xl p-4">
-                                <div class="text-[10px] uppercase font-bold tracking-wide text-secondary mb-3" x-text="fixtureRoundLabel()"></div>
-                                <div class="space-y-4 min-w-[18rem]">
-                                    <template x-for="match in fixtureMatches()" :key="match.index">
-                                        <div class="relative flex items-stretch gap-0">
-                                            <div class="flex-1 space-y-1">
-                                                <template x-for="slotMeta in [{ slot: match.slot1, player: match.player1 }, { slot: match.slot2, player: match.player2 }]" :key="slotMeta.slot">
-                                                    <div class="relative flex items-center gap-2 rounded-xl border border-theme bg-white px-3 py-2 min-h-[2.75rem] transition duration-200"
-                                                         :class="[slotDropClasses(slotMeta.slot, slotMeta.player), slotPicker === slotMeta.slot ? 'z-30 ring-2 ring-secondary border-secondary' : 'z-0']"
-                                                         @dragover.prevent="setDropTargetSlot(slotMeta.slot)"
-                                                         @drop.prevent="dropOnSlot(slotMeta.slot)"
-                                                         @click.outside="slotPicker === slotMeta.slot && closeSlotPicker()">
-                                                        <span class="text-[10px] font-bold text-muted w-8 shrink-0" x-text="'S' + slotMeta.slot"></span>
-
-                                                        <div class="flex-1 min-w-0 relative">
-                                                            <template x-if="slotPicker !== slotMeta.slot && slotMeta.player">
-                                                                <div class="flex items-center gap-2">
-                                                                    <button type="button"
-                                                                            class="flex-1 text-left text-sm font-semibold text-ink truncate cursor-text"
-                                                                            @click="openSlotPicker(slotMeta.slot)"
-                                                                            x-text="slotMeta.player.name"></button>
-                                                                    <div class="w-3 h-3 shrink-0 rounded-full border border-theme cursor-grab active:cursor-grabbing"
-                                                                         draggable="true"
-                                                                         title="Drag to move"
-                                                                         @dragstart="dragStart(slotMeta.player)"
-                                                                         @dragend="dragEnd()"></div>
-                                                                    <button type="button"
-                                                                            class="text-[11px] font-semibold text-muted hover:text-primary shrink-0"
-                                                                            @click="clearSlot(slotMeta.slot)"
-                                                                            title="Clear slot">×</button>
-                                                                </div>
-                                                            </template>
-
-                                                            <template x-if="slotPicker !== slotMeta.slot && !slotMeta.player">
-                                                                <button type="button"
-                                                                        class="w-full text-left text-xs text-muted italic"
-                                                                        :class="dropTargetSlot === slotMeta.slot ? 'text-secondary' : ''"
-                                                                        @click="openSlotPicker(slotMeta.slot)">
-                                                                    Type to add player / BYE
-                                                                </button>
-                                                            </template>
-
-                                                            <template x-if="slotPicker === slotMeta.slot">
-                                                                <div>
-                                                                    <input type="search"
-                                                                           class="w-full text-sm font-semibold text-ink bg-transparent border-0 p-0 focus:outline-none focus:ring-0 placeholder:text-muted placeholder:italic placeholder:font-normal"
-                                                                           placeholder="Search player or pool…"
-                                                                           x-model="slotQuery"
-                                                                           x-init="$nextTick(() => $el.focus())"
-                                                                           @input="slotHighlightId = filteredSlotPlayers()[0]?.user_id ?? null"
-                                                                           @keydown.escape.prevent="closeSlotPicker()"
-                                                                           @keydown.enter.prevent="pickFirstSlotResult(slotMeta.slot)"
-                                                                           @keydown.arrow-down.prevent="nudgeSlotHighlight(1)"
-                                                                           @keydown.arrow-up.prevent="nudgeSlotHighlight(-1)">
-                                                                    <div class="absolute left-0 right-0 top-[calc(100%+0.4rem)] z-40 max-h-56 overflow-y-auto rounded-xl border border-theme bg-white shadow-lg">
-                                                                        <template x-for="group in filteredSlotGroups()" :key="'g-' + slotMeta.slot + '-' + group.key">
-                                                                            <div>
-                                                                                <div class="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wide text-muted bg-surface sticky top-0"
-                                                                                     x-text="group.label"></div>
-                                                                                <template x-for="player in group.players" :key="'p-' + slotMeta.slot + '-' + player.user_id">
-                                                                                    <button type="button"
-                                                                                            class="w-full px-3 py-2 text-left text-sm flex items-center justify-between gap-2 hover:bg-secondary-soft"
-                                                                                            :class="slotHighlightId === player.user_id ? 'bg-secondary-soft' : ''"
-                                                                                            @mousedown.prevent="assignPlayerToSlot(slotMeta.slot, player)">
-                                                                                        <span class="font-semibold text-ink truncate" x-text="player.name"></span>
-                                                                                        <span class="text-[10px] text-muted shrink-0"
-                                                                                              x-text="playerSlotHint(player, slotMeta.slot)"></span>
-                                                                                    </button>
-                                                                                </template>
-                                                                            </div>
-                                                                        </template>
-                                                                        <div class="px-3 py-3 text-xs text-muted" x-show="filteredSlotPlayers().length === 0">
-                                                                            No players match.
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            </template>
-                                                        </div>
-
-                                                        <div class="pointer-events-none absolute inset-y-1 left-2 w-1 rounded-full bg-secondary transition-opacity duration-200"
-                                                             :class="dropTargetSlot === slotMeta.slot ? 'opacity-100' : 'opacity-0'"></div>
-                                                    </div>
-                                                </template>
-                                            </div>
-                                            <div class="w-6 shrink-0 relative self-stretch">
-                                                <div class="absolute left-0 top-[22%] right-0 border-t border-secondary/40"></div>
-                                                <div class="absolute left-0 bottom-[22%] right-0 border-t border-secondary/40"></div>
-                                                <div class="absolute right-0 top-[22%] bottom-[22%] border-r border-secondary/40"></div>
-                                            </div>
-                                            <div class="w-16 shrink-0 flex items-center">
-                                                <div class="w-full border-t border-secondary/40"></div>
-                                                <div class="ml-1 text-[10px] font-bold text-muted whitespace-nowrap" x-text="'M' + match.index"></div>
-                                            </div>
-                                        </div>
-                                    </template>
-                                </div>
-                                <p class="text-[11px] text-muted mt-3" x-show="players.length < 2">Add at least 2 players to build a bracket.</p>
+                                </template>
+                                <div class="px-4 py-6 text-sm text-muted" x-show="players.length === 0">No applications yet.</div>
                             </div>
                         </div>
                     @else
@@ -368,106 +233,23 @@
                             <div class="surface-card rounded-2xl divide-y divide-slate-100">
                                 @forelse($event->eventParticipants as $p)
                                     <div class="px-4 py-3">
-                                        <div class="text-sm font-semibold text-ink">{{ $p->user->publicName() }}</div>
+                                        <div class="text-sm font-semibold text-ink">{{ $p->user?->publicName() }}</div>
+                                        @if($p->user?->isGuest())
+                                            <div class="text-[10px] uppercase font-bold text-muted mt-0.5">Guest</div>
+                                        @endif
                                     </div>
                                 @empty
                                     <div class="px-4 py-6 text-sm text-muted">No applications yet.</div>
                                 @endforelse
                             </div>
-                        @else
-                            <div class="surface-card rounded-2xl p-4 text-sm text-muted">
-                                Registration is closed. Fixtures are shown above.
-                            </div>
                         @endunless
                     @endif
                 </section>
 
-                @if($canManage && $event->isRegistering() && $event->usesPools())
+                @if($canManage && $event->usesPools() && $event->eventParticipants->contains(fn ($p) => (int) ($p->pool_number ?: 0) > 0))
                     <section class="space-y-3">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Tie sheet / pools</h3>
-                            <div class="flex flex-wrap gap-2">
-                                <form method="POST" action="{{ route('tournaments.events.randomize-pools', [$tournament, $event]) }}">
-                                    @csrf
-                                    <button class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle">Randomize pools</button>
-                                </form>
-                                @if($event->hasKnockoutStage())
-                                    <button type="button"
-                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
-                                            @click="openEditor()">
-                                        Full screen fixtures
-                                    </button>
-                                    <button type="button"
-                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
-                                            @click="randomizeKoSlots()"
-                                            x-text="hasMultiplePools() ? 'Generate from pools' : 'Randomize KO slots'">
-                                        Randomize KO slots
-                                    </button>
-                                    <button type="button"
-                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
-                                            @click="autocompleteKoSlots()">
-                                        Autocomplete
-                                    </button>
-                                @endif
-                            </div>
-                        </div>
-
-                        <form method="POST" action="{{ route('tournaments.events.tiesheet', [$tournament, $event]) }}" class="surface-card rounded-2xl p-4 space-y-4"
-                              @submit="syncAssignments($event)">
-                            @csrf
-                            <div class="flex items-end gap-3">
-                                <div>
-                                    <label class="block text-xs font-semibold text-muted mb-1">Number of pools</label>
-                                    <input type="number" name="pool_count" min="1" max="16" x-model.number="poolCount"
-                                           class="w-24 rounded-xl border border-theme px-3 py-2 text-sm">
-                                </div>
-                                <p class="text-[11px] text-muted pb-2">Drag from Event players or between pools. Then save.</p>
-                            </div>
-
-                            <template x-for="pool in poolNumbers()" :key="pool">
-                                <div class="rounded-xl border border-theme bg-surface/50 p-3 transition"
-                                     :class="dragging && 'ring-2 ring-secondary-soft border-secondary'"
-                                     @dragover.prevent
-                                     @drop.prevent="dropOnPool(pool)">
-                                    <div class="text-xs font-bold uppercase tracking-wide text-secondary mb-2" x-text="'Pool ' + poolLabel(pool)"></div>
-                                    <div class="space-y-2 min-h-[2.5rem]">
-                                        <template x-for="player in playersInPool(pool)" :key="player.user_id">
-                                            <div class="flex items-center gap-2 bg-white border border-theme rounded-xl px-3 py-2 cursor-grab active:cursor-grabbing"
-                                                 draggable="true"
-                                                 @dragstart="dragStart(player)"
-                                                 @dragend="dragEnd()">
-                                                <span class="text-sm font-semibold text-ink flex-1 truncate" x-text="player.name"></span>
-                                                @if($event->hasKnockoutStage())
-                                                    <label class="text-[10px] text-muted flex items-center gap-1">
-                                                        Slot
-                                                        <input type="number" min="1" class="w-14 rounded-lg border border-theme px-1.5 py-1 text-xs"
-                                                               x-model.number="player.bracket_slot"
-                                                               @mousedown.stop
-                                                               @dragstart.stop>
-                                                    </label>
-                                                @endif
-                                                <form method="POST" :action="'{{ url('/tournaments/'.$tournament->getRouteKey().'/events/'.$event->id.'/participants') }}/' + player.user_id"
-                                                      @dragstart.stop
-                                                      @mousedown.stop>
-                                                    @csrf
-                                                    @method('DELETE')
-                                                    <button type="submit" class="text-[11px] font-semibold text-primary">Remove</button>
-                                                </form>
-                                            </div>
-                                        </template>
-                                        <div class="text-[11px] text-muted" x-show="playersInPool(pool).length === 0">Drop players here</div>
-                                    </div>
-                                </div>
-                            </template>
-
-                            <div id="assignment-fields"></div>
-                            <button class="px-4 py-2 rounded-xl text-sm font-semibold bg-secondary text-white">Save tie sheet</button>
-                        </form>
-                    </section>
-                @elseif($canManage && $event->usesPools())
-                    <section class="space-y-3">
-                        <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Pools</h3>
-                        @php $byPool = $event->eventParticipants->groupBy(fn ($p) => (int) ($p->pool_number ?: 1)); @endphp
+                        <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Seeding pools</h3>
+                        @php $byPool = $event->eventParticipants->filter(fn ($p) => (int) ($p->pool_number ?: 0) > 0)->groupBy(fn ($p) => (int) $p->pool_number); @endphp
                         @foreach($byPool->sortKeys() as $pool => $rows)
                             <div class="surface-card rounded-2xl p-4">
                                 <div class="text-xs font-bold uppercase text-secondary mb-2">Pool {{ chr(64 + (int) $pool) }}</div>
@@ -483,9 +265,8 @@
             </div>
         </div>
     @endif
-
-    {{-- Live: standings + searchable fixtures --}}
-    @if($event->showsFixtures() && $event->matches->isNotEmpty())
+    {{-- Live league: standings + group fixtures. Knockout fixtures live in fullscreen only. --}}
+    @if($event->showsFixtures() && $event->matches->isNotEmpty() && $event->hasLeagueStage())
         <div class="space-y-6"
              x-data="{
                 fixtureQuery: '',
@@ -510,9 +291,9 @@
              }">
             <section class="surface-card rounded-2xl overflow-hidden">
                 <div class="px-4 pt-3.5 pb-3 border-b border-theme/70">
-                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Find a fixture</h3>
+                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Find a group fixture</h3>
                     <p class="text-xs text-muted mt-1">
-                        Search by player{{ $event->usesPools() ? ', round, or pool' : ' or round' }}. Use spaces to match both sides.
+                        Search by player{{ $event->usesPools() ? ', round, or pool' : ' or round' }}. Knockout fixtures open from the Fixtures button above.
                     </p>
                 </div>
 
@@ -536,7 +317,7 @@
                         </svg>
                         <input type="search"
                                x-model="fixtureQuery"
-                               placeholder="Search fixtures…"
+                               placeholder="Search group fixtures…"
                                class="w-full rounded-xl border border-theme bg-surface/40 pl-9 pr-9 py-2.5 text-sm placeholder:text-muted/80 focus:outline-none focus:bg-white focus:ring-2 focus:ring-secondary/25 focus:border-secondary transition">
                         <button type="button"
                                 class="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-muted hover:text-ink hover:bg-white transition"
@@ -550,188 +331,334 @@
                 </div>
             </section>
 
-            @if($event->hasLeagueStage())
-                <section class="space-y-3" x-show="fixtureQuery.trim() === ''" x-cloak>
-                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Point table</h3>
-                    <div class="{{ $event->usesPools() ? 'grid gap-4 lg:grid-cols-2' : 'space-y-4' }}">
-                        @foreach($standings as $group)
-                            <div class="surface-card rounded-2xl overflow-hidden">
-                                <div class="px-4 py-2 bg-surface border-b border-theme text-xs font-bold uppercase text-secondary">
-                                    {{ $event->usesPools() ? 'Pool '.chr(64 + $group['pool']) : 'League' }}
-                                </div>
-                                <div class="overflow-x-auto">
-                                    <table class="w-full text-xs">
-                                        <thead>
-                                            <tr class="text-muted text-left">
-                                                <th class="px-3 py-2 font-semibold">#</th>
-                                                <th class="px-3 py-2 font-semibold">Player</th>
-                                                <th class="px-2 py-2 font-semibold text-center">P</th>
-                                                <th class="px-2 py-2 font-semibold text-center">W</th>
-                                                <th class="px-2 py-2 font-semibold text-center">L</th>
-                                                <th class="px-2 py-2 font-semibold text-center">Pts</th>
-                                                <th class="px-2 py-2 font-semibold text-center">Sets</th>
-                                                <th class="px-2 py-2 font-semibold text-center" title="Match points taken–lost">MP</th>
-                                                <th class="px-2 py-2 font-semibold text-center" title="Match point difference">Diff</th>
+            <section class="space-y-3" x-show="fixtureQuery.trim() === ''" x-cloak>
+                <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Point table</h3>
+                <div class="{{ $event->usesPools() ? 'grid gap-4 lg:grid-cols-2' : 'space-y-4' }}">
+                    @foreach($standings as $group)
+                        <div class="surface-card rounded-2xl overflow-hidden">
+                            <div class="px-4 py-2 bg-surface border-b border-theme text-xs font-bold uppercase text-secondary">
+                                {{ $event->usesPools() ? 'Pool '.chr(64 + $group['pool']) : 'League' }}
+                            </div>
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-xs">
+                                    <thead>
+                                        <tr class="text-muted text-left">
+                                            <th class="px-3 py-2 font-semibold">#</th>
+                                            <th class="px-3 py-2 font-semibold">Player</th>
+                                            <th class="px-2 py-2 font-semibold text-center">P</th>
+                                            <th class="px-2 py-2 font-semibold text-center">W</th>
+                                            <th class="px-2 py-2 font-semibold text-center">L</th>
+                                            <th class="px-2 py-2 font-semibold text-center">Pts</th>
+                                            <th class="px-2 py-2 font-semibold text-center">Sets</th>
+                                            <th class="px-2 py-2 font-semibold text-center" title="Match points taken–lost">MP</th>
+                                            <th class="px-2 py-2 font-semibold text-center" title="Match point difference">Diff</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach($group['rows'] as $i => $row)
+                                            @php
+                                                $pointDiff = (int) ($row['point_diff'] ?? ($row['points_for'] - $row['points_against']));
+                                                $diffLabel = ($pointDiff > 0 ? '+' : '').$pointDiff;
+                                            @endphp
+                                            <tr class="border-t border-slate-100">
+                                                <td class="px-3 py-2 text-muted">{{ $i + 1 }}</td>
+                                                <td class="px-3 py-2 font-semibold text-ink">{{ $row['user']->publicName() }}</td>
+                                                <td class="px-2 py-2 text-center">{{ $row['played'] }}</td>
+                                                <td class="px-2 py-2 text-center">{{ $row['wins'] }}</td>
+                                                <td class="px-2 py-2 text-center">{{ $row['losses'] }}</td>
+                                                <td class="px-2 py-2 text-center font-bold text-secondary">{{ $row['points'] }}</td>
+                                                <td class="px-2 py-2 text-center">{{ $row['sets_for'] }}-{{ $row['sets_against'] }}</td>
+                                                <td class="px-2 py-2 text-center">{{ $row['points_for'] }}-{{ $row['points_against'] }}</td>
+                                                <td class="px-2 py-2 text-center font-semibold {{ $pointDiff > 0 ? 'text-secondary' : ($pointDiff < 0 ? 'text-primary' : 'text-muted') }}">{{ $diffLabel }}</td>
                                             </tr>
-                                        </thead>
-                                        <tbody>
-                                            @foreach($group['rows'] as $i => $row)
-                                                @php
-                                                    $pointDiff = (int) ($row['point_diff'] ?? ($row['points_for'] - $row['points_against']));
-                                                    $diffLabel = ($pointDiff > 0 ? '+' : '').$pointDiff;
-                                                @endphp
-                                                <tr class="border-t border-slate-100">
-                                                    <td class="px-3 py-2 text-muted">{{ $i + 1 }}</td>
-                                                    <td class="px-3 py-2 font-semibold text-ink">{{ $row['user']->publicName() }}</td>
-                                                    <td class="px-2 py-2 text-center">{{ $row['played'] }}</td>
-                                                    <td class="px-2 py-2 text-center">{{ $row['wins'] }}</td>
-                                                    <td class="px-2 py-2 text-center">{{ $row['losses'] }}</td>
-                                                    <td class="px-2 py-2 text-center font-bold text-secondary">{{ $row['points'] }}</td>
-                                                    <td class="px-2 py-2 text-center">{{ $row['sets_for'] }}-{{ $row['sets_against'] }}</td>
-                                                    <td class="px-2 py-2 text-center">{{ $row['points_for'] }}-{{ $row['points_against'] }}</td>
-                                                    <td class="px-2 py-2 text-center font-semibold {{ $pointDiff > 0 ? 'text-secondary' : ($pointDiff < 0 ? 'text-primary' : 'text-muted') }}">{{ $diffLabel }}</td>
-                                                </tr>
-                                            @endforeach
-                                        </tbody>
-                                    </table>
-                                </div>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    @endforeach
+                </div>
+            </section>
+
+            <section class="space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
+                        <span x-show="fixtureQuery.trim() === ''">{{ $event->isCompleteLeague() ? 'Fixtures' : 'Group matches' }}</span>
+                        <span x-show="fixtureQuery.trim() !== ''" x-cloak>Matching fixtures</span>
+                    </h3>
+                    <p class="text-[11px] text-muted" x-show="!showCompleted" x-cloak>Completed fixtures are hidden</p>
+                </div>
+                @if($event->isCompleteLeague())
+                    @php
+                        $allLeagueMatches = $event->matches
+                            ->where('stage', 'league')
+                            ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->sort_order, $m->id])
+                            ->values();
+                        $allLeagueIds = $allLeagueMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                    @endphp
+                    <div class="space-y-2" x-show="anyVisible(@js($allLeagueIds))">
+                        @foreach($allLeagueMatches as $match)
+                            <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
+                                @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
                             </div>
                         @endforeach
                     </div>
-                </section>
-
-                <section class="space-y-3">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
-                            <span x-show="fixtureQuery.trim() === ''">{{ $event->isCompleteLeague() ? 'Fixtures' : 'Group matches' }}</span>
-                            <span x-show="fixtureQuery.trim() !== ''" x-cloak>Matching fixtures</span>
-                        </h3>
-                        <p class="text-[11px] text-muted" x-show="!showCompleted" x-cloak>Completed fixtures are hidden</p>
-                    </div>
-                    @if($event->isCompleteLeague())
+                @else
+                    @foreach($leagueMatches as $pool => $matches)
                         @php
-                            $allLeagueMatches = $event->matches
-                                ->where('stage', 'league')
+                            $sortedPoolMatches = $matches
                                 ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->sort_order, $m->id])
                                 ->values();
-                            $allLeagueIds = $allLeagueMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                            $poolMatchIds = $sortedPoolMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
                         @endphp
-                        <div class="space-y-2" x-show="anyVisible(@js($allLeagueIds))">
-                            @foreach($allLeagueMatches as $match)
+                        <div class="space-y-2" x-show="anyVisible(@js($poolMatchIds))">
+                            <div class="text-xs font-bold uppercase text-secondary">Pool {{ chr(64 + (int) $pool) }}</div>
+                            @foreach($sortedPoolMatches as $match)
                                 <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
                                     @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
                                 </div>
                             @endforeach
                         </div>
-                    @else
-                        @foreach($leagueMatches as $pool => $matches)
-                            @php
-                                $sortedPoolMatches = $matches
-                                    ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->sort_order, $m->id])
-                                    ->values();
-                                $poolMatchIds = $sortedPoolMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
-                            @endphp
-                            <div class="space-y-2" x-show="anyVisible(@js($poolMatchIds))">
-                                <div class="text-xs font-bold uppercase text-secondary">Pool {{ chr(64 + (int) $pool) }}</div>
-                                @foreach($sortedPoolMatches as $match)
-                                    <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
-                                        @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
-                                    </div>
-                                @endforeach
-                            </div>
-                        @endforeach
-                    @endif
-                    <div class="text-sm text-muted" x-show="!anyVisible(@js($event->matches->where('stage', 'league')->pluck('id')->map(fn ($id) => (int) $id)->values()->all()))" x-cloak>
-                        No fixtures to show{{ ' with the current filters' }}.
-                    </div>
-                </section>
-            @endif
-
-            @if($event->hasKnockoutStage() && $knockoutRounds->isNotEmpty())
-                <section class="space-y-4">
-                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Knockout bracket</h3>
-                    <p class="text-xs text-muted -mt-2">Scores can be entered on any match that already has both players, even if earlier rounds are still unfinished.</p>
-                    @foreach($knockoutRounds as $round => $matches)
-                        @php
-                            $sortedRoundMatches = $matches
-                                ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->bracket_slot ?? 0, $m->id])
-                                ->values();
-                            $roundMatchIds = $sortedRoundMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
-                        @endphp
-                        <div class="space-y-2" x-show="anyVisible(@js($roundMatchIds))">
-                            <div class="text-xs font-bold uppercase text-secondary">{{ $matches->first()->round_label }}</div>
-                            <div class="grid gap-2 lg:grid-cols-2">
-                                @foreach($sortedRoundMatches as $match)
-                                    <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
-                                        @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
-                                    </div>
-                                @endforeach
-                            </div>
-                        </div>
                     @endforeach
-                </section>
-            @endif
-
-            <div class="text-sm text-muted" x-show="fixtureQuery.trim() !== '' && !anyVisible(@js($event->matches->pluck('id')->map(fn ($id) => (int) $id)->values()->all()))" x-cloak>
-                No fixtures match that search.
-            </div>
+                @endif
+                <div class="text-sm text-muted" x-show="!anyVisible(@js($event->matches->where('stage', 'league')->pluck('id')->map(fn ($id) => (int) $id)->values()->all()))" x-cloak>
+                    No fixtures to show{{ ' with the current filters' }}.
+                </div>
+            </section>
         </div>
     @endif
 
-    @if($canManage && $event->isRegistering() && $event->hasKnockoutStage())
+    @if($canManage && $event->canCreateFixtures() && $event->hasKnockoutStage())
         {{-- Full-screen knockout slot editor --}}
         <div x-show="editorOpen"
              x-cloak
              class="fixed inset-0 z-[80] bg-white flex flex-col"
              role="dialog"
              aria-modal="true"
-             aria-label="Fixture editor">
-            <div class="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-theme">
-                <div class="min-w-0">
-                    <div class="font-heading font-bold text-ink">{{ $event->name }}</div>
-                    <div class="text-xs text-muted">
-                        Fixture editor · <span x-text="fixtureRoundLabel()"></span>
-                        · <span x-text="unassignedPlayers().length"></span> unassigned
-                        <span x-show="lastRevealedName" class="text-secondary font-semibold">
-                            · S<span x-text="lastRevealedSlot"></span>: <span x-text="lastRevealedName"></span>
-                        </span>
+             :aria-label="leagueKnockout ? 'League groups editor' : 'Fixture editor'">
+            <div class="shrink-0 border-b border-theme px-3 sm:px-4 py-2.5 sm:py-3 space-y-2.5">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="font-heading font-bold text-ink text-sm sm:text-base">{{ $event->name }}</div>
+                        <div class="text-[11px] sm:text-xs text-muted">
+                            <span x-show="leagueKnockout">
+                                League stage · <span x-text="poolCount"></span> groups ·
+                                <span x-text="totalConfiguredPoolPlayers()"></span> seats ·
+                                <span x-text="unpooledPlayers().length"></span> unpooled
+                            </span>
+                            <span x-show="!leagueKnockout">
+                                Fixture editor · <span x-text="fixtureRoundLabel()"></span>
+                                · <span x-text="unassignedPlayers().length"></span> unassigned
+                                <span x-show="lastRevealedName" class="text-secondary font-semibold">
+                                    · S<span x-text="lastRevealedSlot"></span>: <span x-text="lastRevealedName"></span>
+                                </span>
+                            </span>
+                        </div>
                     </div>
+                    <button type="button"
+                            class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border pill-idle shrink-0"
+                            @click="closeEditor()">
+                        Close
+                    </button>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <button type="button"
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle"
-                            @click="randomizeKoSlots()"
-                            x-text="hasMultiplePools() ? 'Generate from pools' : 'Generate slots'">
-                        Generate slots
-                    </button>
-                    <button type="button"
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle"
-                            @click="autocompleteKoSlots()">
-                        Autocomplete
-                    </button>
-                    <button type="button"
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-secondary text-white shadow-sm disabled:opacity-40"
-                            :disabled="unassignedPlayers().length === 0"
-                            @click="revealNextKoSlot()">
-                        Reveal next
-                    </button>
-                    <button type="button"
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle"
-                            @click="clearAllSlots()">
-                        Clear all
-                    </button>
-                    <button type="button"
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-secondary text-white disabled:opacity-50"
-                            :disabled="tieSheetSaving"
-                            @click="saveTieSheetAndClose()"
-                            x-text="tieSheetSaving ? 'Saving…' : 'Save & close'">
-                        Save & close
-                    </button>
+
+                {{-- Toolbar grouped by function --}}
+                <div class="flex flex-col gap-2">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="View" x-show="!leagueKnockout">
+                            <span class="text-[10px] font-bold uppercase tracking-wide text-muted w-full sm:w-auto">View</span>
+                            <div class="inline-flex items-center rounded-lg border border-theme overflow-hidden">
+                                <button type="button" class="px-2.5 py-1.5 text-xs font-bold pill-idle border-0 border-r border-theme" @click="zoomEditorOut()" title="Zoom out">−</button>
+                                <button type="button" class="px-2 py-1.5 text-[10px] font-semibold pill-idle border-0 border-r border-theme min-w-[3rem]" @click="resetEditorZoom()" x-text="Math.round(editorMapScale * 100) + '%'">100%</button>
+                                <button type="button" class="px-2.5 py-1.5 text-xs font-bold pill-idle border-0" @click="zoomEditorIn()" title="Zoom in">+</button>
+                            </div>
+                            <button type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border pill-idle" @click="fitEditorMap()" title="Fit to screen">Fit</button>
+                        </div>
+
+                        <div class="hidden sm:block w-px self-stretch bg-theme/80" aria-hidden="true"></div>
+
+                        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Players and pools">
+                            <span class="text-[10px] font-bold uppercase tracking-wide text-muted w-full sm:w-auto">Setup</span>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border"
+                                    :class="editorPlayersOpen && editorSidebarView === 'pools' ? 'pill-active' : 'pill-idle'"
+                                    @click="openEditorSidebar('pools')"
+                                    x-text="leagueKnockout ? 'Groups' : 'Pools'">
+                                Pools
+                            </button>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border"
+                                    :class="editorPlayersOpen && editorSidebarView === 'list' ? 'pill-active' : 'pill-idle'"
+                                    @click="openEditorSidebar('list')">
+                                Players
+                            </button>
+                        </div>
+
+                        <div class="hidden sm:block w-px self-stretch bg-theme/80" aria-hidden="true"></div>
+
+                        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="League groups" x-show="leagueKnockout">
+                            <span class="text-[10px] font-bold uppercase tracking-wide text-muted w-full sm:w-auto">Groups</span>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border pill-idle"
+                                    @click="ensurePoolBuckets(); editorPlayersOpen = true; editorSidebarView = 'pools'">
+                                Edit sizes
+                            </button>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border pill-idle"
+                                    @click="snakeAssignPools()">
+                                Auto-spread
+                            </button>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border pill-idle"
+                                    @click="clearAllPools()"
+                                    x-show="players.some(p => (parseInt(p.pool_number, 10) || 0) > 0)">
+                                Clear groups
+                            </button>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Bracket placement" x-show="!leagueKnockout">
+                            <span class="text-[10px] font-bold uppercase tracking-wide text-muted w-full sm:w-auto">Bracket</span>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border pill-idle"
+                                    @click="randomizeKoSlots()"
+                                    x-text="hasMultiplePools() ? 'From pools' : 'Generate'">
+                                Generate
+                            </button>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border pill-idle"
+                                    @click="autocompleteKoSlots()">
+                                Autocomplete
+                            </button>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border pill-idle"
+                                    x-show="unassignedPlayers().length > 0"
+                                    :disabled="players.length < 2"
+                                    @click="revealNextKoSlot()">
+                                Reveal next
+                            </button>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold border pill-idle"
+                                    @click="clearAllSlots()">
+                                Clear
+                            </button>
+                        </div>
+
+                        <div class="hidden sm:block w-px self-stretch bg-theme/80" aria-hidden="true"></div>
+
+                        <div class="flex flex-wrap items-center gap-1.5 sm:ml-auto" role="group" aria-label="Save">
+                            <button type="button"
+                                    class="px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold bg-secondary text-white disabled:opacity-50"
+                                    :disabled="tieSheetSaving"
+                                    @click="saveAndCreateFixtures()"
+                                    x-text="tieSheetSaving ? 'Saving…' : 'Save'">
+                                Save
+                            </button>
+                        </div>
+                    </div>
+                    <p class="text-[11px] text-muted" x-show="leagueKnockout">
+                        First stage is <span class="font-semibold text-ink">league groups</span>. Set group sizes, place players into seats, then <span class="font-semibold text-ink">Save</span> to create round-robin fixtures. Knockouts start after the league finishes.
+                    </p>
+                    <p class="text-[11px] text-muted" x-show="!leagueKnockout">
+                        Optional: open <span class="font-semibold text-ink">Pools</span> so similar players avoid meeting early, place slots, then <span class="font-semibold text-ink">Save</span> to create playable fixtures.
+                    </p>
+
+                    <div class="rounded-xl border border-theme bg-surface/70 px-3 py-2.5 space-y-2" x-show="!leagueKnockout">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <button type="button"
+                                    class="flex items-center gap-1.5 text-left min-w-0"
+                                    @click="bracketSizeFormOpen = !bracketSizeFormOpen"
+                                    :aria-expanded="bracketSizeFormOpen">
+                                <svg class="w-3.5 h-3.5 text-muted shrink-0 transition-transform" :class="bracketSizeFormOpen && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                                </svg>
+                                <div class="min-w-0">
+                                    <div class="text-[10px] font-bold uppercase tracking-wide text-secondary">Bracket size</div>
+                                    <p class="text-[11px] text-muted" x-show="!bracketSizeFormOpen" x-cloak
+                                       x-text="eligiblePlayerCount + ' players · ' + totalSlots + ' slots · ' + computedByeCount() + ' byes'"></p>
+                                </div>
+                            </button>
+                            <button type="button"
+                                    class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border shrink-0"
+                                    :class="bracketSizeFormOpen ? 'pill-active' : 'pill-idle'"
+                                    @click="bracketSizeFormOpen = !bracketSizeFormOpen"
+                                    x-text="bracketSizeFormOpen ? 'Hide' : 'Show'">
+                                Show
+                            </button>
+                        </div>
+                        <div class="space-y-2" x-show="bracketSizeFormOpen" x-cloak>
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <p class="text-[11px] text-muted">
+                                    Set how many players are in the draw (not all registered players need to be eligible). Slots are 2–256. Byes are calculated automatically.
+                                    <span x-show="players.length">Registered: <span x-text="players.length"></span>.</span>
+                                </p>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button"
+                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
+                                            @click="resetFirstRoundDefaults()">
+                                        Auto size
+                                    </button>
+                                    <button type="button"
+                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-secondary text-white disabled:opacity-50"
+                                            @click="refreshBracketDiagram()">
+                                        Refresh diagram
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="flex flex-wrap items-end gap-3">
+                                <div>
+                                    <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Total players</label>
+                                    <input type="number"
+                                           min="2"
+                                           max="256"
+                                           class="w-24 rounded-lg border border-theme bg-white px-2.5 py-1.5 text-sm"
+                                           x-model.number="eligiblePlayerCount"
+                                           @change="onEligiblePlayerCountChange()">
+                                </div>
+                                <div>
+                                    <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Total slots</label>
+                                    <select class="rounded-lg border border-theme bg-white px-2.5 py-1.5 text-sm min-w-[7rem]"
+                                            x-model.number="totalSlots"
+                                            @change="syncByeCountFromInputs()">
+                                        <template x-for="size in standardSlotOptions()" :key="'slot-opt-' + size">
+                                            <option :value="size" x-text="size"></option>
+                                        </template>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Byes</label>
+                                    <input type="number"
+                                           class="w-24 rounded-lg border border-theme bg-white/70 px-2.5 py-1.5 text-sm text-muted"
+                                           :value="computedByeCount()"
+                                           readonly
+                                           tabindex="-1">
+                                </div>
+                                <div class="text-[11px] text-muted pb-1.5"
+                                     x-show="isFirstRoundConfigValid()"
+                                     x-text="eligiblePlayerCount + ' players + ' + computedByeCount() + ' byes = ' + totalSlots + ' slots'"></div>
+                                <div class="text-[11px] text-primary pb-1.5" x-show="!isFirstRoundConfigValid()">
+                                    Total players must be at least 2 and not exceed total slots.
+                                </div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            <div class="flex-1 min-h-0 flex flex-col lg:flex-row">
-                <aside class="lg:w-80 shrink-0 border-b lg:border-b-0 lg:border-r border-theme bg-surface flex flex-col max-h-[40vh] lg:max-h-none">
+            <div class="flex-1 min-h-0 flex flex-col lg:flex-row relative">
+                {{-- Mobile players drawer backdrop --}}
+                <div class="lg:hidden absolute inset-0 z-20 bg-slate-900/30"
+                     x-show="editorPlayersOpen"
+                     x-cloak
+                     @click="editorPlayersOpen = false"></div>
+
+                <aside class="lg:w-80 shrink-0 border-theme bg-surface flex flex-col
+                              lg:max-h-none lg:border-b-0 lg:border-r lg:static lg:translate-y-0
+                              absolute inset-x-0 bottom-0 z-30 max-h-[70vh] rounded-t-2xl lg:rounded-none shadow-xl lg:shadow-none
+                              transition-transform duration-200"
+                       :class="editorPlayersOpen ? 'translate-y-0' : 'translate-y-full lg:translate-y-0'">
+                    <div class="lg:hidden flex justify-center pt-2 pb-1">
+                        <div class="w-10 h-1 rounded-full bg-slate-300"></div>
+                    </div>
                     {{-- Club directory: add/remove from event --}}
                     <div class="p-3 border-b border-theme bg-white">
                         <div class="text-[10px] font-bold uppercase tracking-wide text-secondary mb-2">From club</div>
@@ -800,7 +727,7 @@
                                x-model="editorQuery">
                         <p class="text-[11px] text-muted"
                            x-text="editorSidebarView === 'pools'
-                             ? 'Drag into a pool or onto a slot. Pool search moves players between pools.'
+                             ? 'Set pool count, assign similar-strength players to different pools, then use From pools / Generate so they avoid meeting early.'
                              : 'Drag onto a slot, or drop a slotted player here to unassign.'"></p>
                     </div>
                     <div class="flex-1 overflow-y-auto p-3 space-y-2"
@@ -816,7 +743,7 @@
                                      @dragend="dragEnd()">
                                     <div class="min-w-0">
                                         <div class="text-sm font-semibold text-ink truncate" x-text="player.name"></div>
-                                        <div class="text-[10px] text-muted" x-text="poolBadge(player)"></div>
+                                        <div class="text-[10px] text-muted" x-text="poolBadge(player)" x-show="hasMultiplePools() || (parseInt(player.pool_number, 10) || 0) > 0"></div>
                                     </div>
                                 </div>
                             </template>
@@ -826,8 +753,68 @@
                             </div>
                         </div>
 
-                        {{-- Grouped by pool: drop or search to assign --}}
+                        {{-- Seeding / league groups: create seats, then assign --}}
                         <div class="space-y-3" x-show="editorSidebarView === 'pools'" x-cloak>
+                            <div class="rounded-xl border border-theme bg-white p-3 space-y-2">
+                                <p class="text-[11px] text-muted"
+                                   x-text="leagueKnockout
+                                     ? 'Configure groups and seats for the league stage. Groups can be uneven (e.g. 5 and 3). Empty seats are league table slots.'
+                                     : 'Create pools, then place similar-strength players into different pools before generating knockout slots.'"></p>
+                                <div class="flex flex-wrap items-end gap-2">
+                                    <div>
+                                        <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1" x-text="leagueKnockout ? 'Groups' : 'Pools'"></label>
+                                        <input type="number" min="1" max="16" x-model.number="poolCount"
+                                               class="w-20 rounded-lg border border-theme px-2.5 py-1.5 text-sm"
+                                               @change="rebuildPoolSizesFromCount()">
+                                    </div>
+                                    <div>
+                                        <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Total players</label>
+                                        <input type="number" min="2" max="256"
+                                               class="w-24 rounded-lg border border-theme px-2.5 py-1.5 text-sm"
+                                               :value="totalConfiguredPoolPlayers()"
+                                               @change="redistributePoolSizes($event.target.value)">
+                                    </div>
+                                    <button type="button"
+                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
+                                            @click="ensurePoolBuckets()">
+                                        Apply
+                                    </button>
+                                    <button type="button"
+                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
+                                            @click="snakeAssignPools()"
+                                            :disabled="poolCount < 1">
+                                        Auto-spread
+                                    </button>
+                                    <button type="button"
+                                            class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
+                                            @click="clearAllPools()"
+                                            x-show="players.some(p => (parseInt(p.pool_number, 10) || 0) > 0)">
+                                        Clear
+                                    </button>
+                                </div>
+                                <div class="space-y-1.5" x-show="poolCount >= 1">
+                                    <div class="text-[10px] font-bold uppercase tracking-wide text-muted">Players per group</div>
+                                    <div class="flex flex-wrap gap-2">
+                                        <template x-for="(size, index) in poolSizes" :key="'psz-' + index">
+                                            <div class="flex items-center gap-1.5 rounded-lg border border-theme bg-surface px-2 py-1.5">
+                                                <span class="text-[10px] font-bold text-secondary" x-text="poolLabel(index + 1)"></span>
+                                                <input type="number" min="1" max="64"
+                                                       class="w-14 rounded-md border border-theme bg-white px-1.5 py-1 text-sm"
+                                                       :value="size"
+                                                       @change="setPoolSize(index, $event.target.value)">
+                                            </div>
+                                        </template>
+                                    </div>
+                                    <p class="text-[11px] text-muted"
+                                       x-text="'Configured seats: ' + totalConfiguredPoolPlayers() + ' across ' + poolCount + ' group(s). Uneven sizes are allowed.'"></p>
+                                </div>
+                            </div>
+
+                            <div class="rounded-xl border border-dashed border-theme bg-white/40 px-3 py-4 text-[11px] text-muted"
+                                 x-show="poolCount < 1">
+                                Set at least 1 group to create league / seeding seats.
+                            </div>
+
                             <template x-for="group in editorPlayersByPool()" :key="'ed-pool-' + group.key">
                                 <div class="rounded-xl border border-theme bg-white/70 overflow-hidden transition"
                                      :class="poolDropTarget === group.key ? 'ring-2 ring-secondary border-secondary' : ''"
@@ -836,24 +823,40 @@
                                      @drop.prevent="dropOnEditorPool(group.key)">
                                     <div class="px-3 py-2 bg-white border-b border-theme flex items-center justify-between gap-2">
                                         <div class="text-[10px] font-bold uppercase tracking-wide text-secondary" x-text="group.label"></div>
-                                        <div class="text-[10px] text-muted"><span x-text="group.players.length"></span></div>
+                                        <div class="text-[10px] text-muted"
+                                             x-text="group.key === '0'
+                                               ? group.players.length
+                                               : (group.players.length + ' / ' + poolSizeFor(group.key))"></div>
                                     </div>
                                     <div class="p-2 space-y-1.5 min-h-[2.5rem]">
-                                        <template x-for="player in group.players" :key="'ed-pool-p-' + player.user_id">
-                                            <div class="flex items-center justify-between gap-2 rounded-lg border border-theme bg-white px-2.5 py-1.5 cursor-grab active:cursor-grabbing"
-                                                 draggable="true"
-                                                 @dragstart="dragStart(player)"
-                                                 @dragend="dragEnd()">
-                                                <div class="text-sm font-semibold text-ink truncate" x-text="player.name"></div>
-                                                <div class="text-[10px] text-muted shrink-0"
-                                                     x-text="playerSlotHint(player, 0) === 'Free' ? '' : playerSlotHint(player, 0)"></div>
+                                        <template x-for="(seat, seatIndex) in poolSeatRows(group)" :key="'ed-pool-seat-' + group.key + '-' + seatIndex">
+                                            <div>
+                                                <div class="flex items-center justify-between gap-2 rounded-lg border border-theme bg-white px-2.5 py-1.5 cursor-grab active:cursor-grabbing"
+                                                     x-show="seat.player"
+                                                     draggable="true"
+                                                     @dragstart="dragStart(seat.player)"
+                                                     @dragend="dragEnd()">
+                                                    <div class="min-w-0">
+                                                        <div class="text-[10px] font-bold text-muted" x-text="'Seat ' + (seatIndex + 1)"></div>
+                                                        <div class="text-sm font-semibold text-ink truncate" x-text="seat.player?.name"></div>
+                                                    </div>
+                                                    <div class="text-[10px] text-muted shrink-0"
+                                                         x-text="seat.player ? (playerSlotHint(seat.player, 0) === 'Free' ? '' : playerSlotHint(seat.player, 0)) : ''"></div>
+                                                </div>
+                                                <div class="rounded-lg border border-dashed border-theme bg-white/50 px-2.5 py-2 text-[11px] text-muted"
+                                                     x-show="!seat.player"
+                                                     @dragover.prevent="poolDropTarget = group.key"
+                                                     @drop.prevent="dropOnEditorPool(group.key)">
+                                                    <span class="font-semibold text-secondary" x-text="'Seat ' + (seatIndex + 1)"></span>
+                                                    <span> — empty league slot</span>
+                                                </div>
                                             </div>
                                         </template>
-                                        <div class="px-1 py-1 text-[11px] text-muted" x-show="group.players.length === 0 && poolSearchKey !== group.key">
-                                            Drop players here
+                                        <div class="px-1 py-1 text-[11px] text-muted" x-show="group.key === '0' && group.players.length === 0">
+                                            Unpooled players
                                         </div>
 
-                                        <div class="relative pt-1">
+                                        <div class="relative pt-1" x-show="group.key !== '0'">
                                             <input type="search"
                                                    class="w-full rounded-lg border border-theme bg-white px-2.5 py-1.5 text-xs"
                                                    placeholder="Search to add…"
@@ -885,45 +888,253 @@
                     </div>
                 </aside>
 
-                <div class="flex-1 min-h-0 overflow-auto p-4 lg:p-6 bg-white">
-                    <div class="grid gap-8 lg:grid-cols-2 lg:gap-10 items-start">
-                        <template x-for="half in [{ key: 'top', label: 'Top half', mirror: false }, { key: 'bottom', label: 'Bottom half', mirror: true }]" :key="half.key">
-                            <div class="min-w-0" x-show="fixtureHalfMatches(half.key).length">
-                                <div class="text-xs font-bold uppercase tracking-wide text-secondary mb-3"
-                                     :class="half.mirror ? 'text-right' : ''"
-                                     x-text="half.label"></div>
-                                <div class="space-y-4">
-                                    <template x-for="match in fixtureHalfMatches(half.key)" :key="half.key + '-' + match.index">
-                                        <div class="relative flex items-stretch gap-0"
-                                             :class="half.mirror ? 'flex-row-reverse' : ''">
-                                            <div class="flex-1 space-y-1">
-                                                <template x-for="slotMeta in [{ slot: match.slot1, player: match.player1 }, { slot: match.slot2, player: match.player2 }]" :key="half.key + '-s-' + slotMeta.slot">
-                                                    <div :class="half.mirror ? 'text-right' : ''">
-                                                        @include('tournaments.partials.ko-slot-editor-cell', ['mirrorRight' => false])
+                <div class="flex-1 min-h-0 flex flex-col bg-white relative">
+                    {{-- League → knockout: groups first --}}
+                    <div class="flex-1 min-h-0 overflow-auto bg-surface p-3 sm:p-4 lg:p-6"
+                         x-show="leagueKnockout"
+                         x-cloak>
+                        <div class="max-w-6xl mx-auto space-y-4">
+                            <div class="flex flex-wrap items-end justify-between gap-3">
+                                <div>
+                                    <h3 class="font-heading font-bold text-ink text-base">League groups</h3>
+                                    <p class="text-[11px] text-muted mt-0.5">
+                                        Place players into group seats. Empty seats are table slots. Round-robin matches are created inside each group on Save.
+                                    </p>
+                                </div>
+                                <div class="text-[11px] text-muted"
+                                     x-text="totalConfiguredPoolPlayers() + ' seats · ' + poolCount + ' groups · ' + unpooledPlayers().length + ' unpooled'"></div>
+                            </div>
+
+                            <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                                <template x-for="group in editorLeagueGroups()" :key="'lg-' + group.key">
+                                    <div class="rounded-2xl border border-theme bg-white overflow-hidden shadow-sm"
+                                         :class="poolDropTarget === group.key ? 'ring-2 ring-secondary border-secondary' : ''"
+                                         @dragover.prevent="poolDropTarget = group.key"
+                                         @dragleave="onEditorPoolDragLeave(group.key, $event)"
+                                         @drop.prevent="dropOnEditorPool(group.key)">
+                                        <div class="px-4 py-3 border-b border-theme flex items-center justify-between gap-2 bg-surface/60">
+                                            <div>
+                                                <div class="text-[10px] font-bold uppercase tracking-wide text-secondary" x-text="group.label"></div>
+                                                <div class="text-xs text-muted mt-0.5"
+                                                     x-text="group.filled + ' / ' + group.size + ' seats · round robin'"></div>
+                                            </div>
+                                            <button type="button"
+                                                    class="px-2 py-1 rounded-lg text-[10px] font-semibold border pill-idle"
+                                                    @click="openPoolSearch(group.key)">
+                                                Add
+                                            </button>
+                                        </div>
+                                        <div class="p-3 space-y-2">
+                                            <template x-for="(seat, seatIndex) in group.seats" :key="'lg-seat-' + group.key + '-' + seatIndex">
+                                                <div>
+                                                    <div class="flex items-center justify-between gap-2 rounded-xl border border-theme bg-white px-3 py-2.5 cursor-grab active:cursor-grabbing"
+                                                         x-show="seat.player"
+                                                         draggable="true"
+                                                         @dragstart="dragStart(seat.player)"
+                                                         @dragend="dragEnd()">
+                                                        <div class="min-w-0">
+                                                            <div class="text-[10px] font-bold text-muted" x-text="'Seat ' + (seatIndex + 1)"></div>
+                                                            <div class="text-sm font-semibold text-ink truncate" x-text="seat.player?.name"></div>
+                                                        </div>
+                                                        <button type="button"
+                                                                class="text-sm font-semibold text-muted hover:text-primary shrink-0 px-1"
+                                                                @click="seat.player.pool_number = 0"
+                                                                title="Remove from group">×</button>
                                                     </div>
-                                                </template>
-                                            </div>
-                                            <div class="w-6 shrink-0 relative self-stretch">
-                                                <div class="absolute left-0 top-[22%] right-0 border-t border-secondary/40"></div>
-                                                <div class="absolute left-0 bottom-[22%] right-0 border-t border-secondary/40"></div>
-                                                <div class="absolute top-[22%] bottom-[22%] border-secondary/40"
-                                                     :class="half.mirror ? 'left-0 border-l' : 'right-0 border-r'"></div>
-                                            </div>
-                                            <div class="w-14 shrink-0 flex items-center"
-                                                 :class="half.mirror ? 'flex-row-reverse' : ''">
-                                                <div class="w-full border-t border-secondary/40"></div>
-                                                <div class="text-[10px] font-bold text-muted whitespace-nowrap"
-                                                     :class="half.mirror ? 'mr-1' : 'ml-1'"
-                                                     x-text="'M' + match.index"></div>
+                                                    <div class="rounded-xl border border-dashed border-theme bg-surface/40 px-3 py-3 text-[11px] text-muted"
+                                                         x-show="!seat.player">
+                                                        <span class="font-semibold text-secondary" x-text="'Seat ' + (seatIndex + 1)"></span>
+                                                        <span> — drop player / empty league slot</span>
+                                                    </div>
+                                                </div>
+                                            </template>
+                                            <div class="relative pt-1">
+                                                <input type="search"
+                                                       class="w-full rounded-lg border border-theme bg-white px-2.5 py-1.5 text-xs"
+                                                       placeholder="Search to add…"
+                                                       :value="poolSearchKey === group.key ? poolSearchQuery : ''"
+                                                       @focus="openPoolSearch(group.key)"
+                                                       @input="onPoolSearchInput(group.key, $event.target.value)"
+                                                       @keydown.escape.prevent="closePoolSearch()"
+                                                       @keydown.enter.prevent="pickFirstPoolSearchResult(group.key)">
+                                                <div class="absolute left-0 right-0 top-full z-40 mt-1 max-h-40 overflow-y-auto rounded-xl border border-theme bg-white shadow-lg"
+                                                     x-show="poolSearchKey === group.key && poolSearchQuery.trim().length > 0"
+                                                     @click.outside="closePoolSearch()">
+                                                    <template x-for="player in poolSearchResults(group.key)" :key="'lg-add-' + group.key + '-' + player.user_id">
+                                                        <button type="button"
+                                                                class="w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 hover:bg-secondary-soft"
+                                                                @mousedown.prevent="addPlayerToEditorPool(player, group.key)">
+                                                            <span class="font-semibold text-ink truncate" x-text="player.name"></span>
+                                                            <span class="text-[10px] text-muted shrink-0" x-text="poolBadge(player)"></span>
+                                                        </button>
+                                                    </template>
+                                                    <div class="px-3 py-2 text-[11px] text-muted" x-show="poolSearchResults(group.key).length === 0">
+                                                        No matching players
+                                                    </div>
+                                                </div>
                                             </div>
                                         </div>
+                                    </div>
+                                </template>
+                            </div>
+
+                            <div class="rounded-2xl border border-dashed border-theme bg-white/70 p-4"
+                                 x-show="unpooledPlayers().length"
+                                 @dragover.prevent="poolDropTarget = '0'"
+                                 @drop.prevent="dropOnEditorPool('0')">
+                                <div class="text-[10px] font-bold uppercase tracking-wide text-muted mb-2">
+                                    Unpooled (<span x-text="unpooledPlayers().length"></span>)
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    <template x-for="player in unpooledPlayers()" :key="'lg-unp-' + player.user_id">
+                                        <div class="rounded-lg border border-theme bg-white px-2.5 py-1.5 text-xs font-semibold text-ink cursor-grab"
+                                             draggable="true"
+                                             @dragstart="dragStart(player)"
+                                             @dragend="dragEnd()"
+                                             x-text="player.name"></div>
                                     </template>
                                 </div>
                             </div>
-                        </template>
+                        </div>
                     </div>
-                    <p class="text-[11px] text-muted mt-6" x-show="players.length < 2">Add at least 2 players to build a bracket.</p>
-                    <p class="text-[11px] text-muted mt-6">Save &amp; close stores pools and bracket slots to the event.</p>
+
+                    <div x-ref="editorViewport"
+                         class="flex-1 min-h-0 overflow-auto touch-pan-x touch-pan-y relative bg-surface"
+                         x-show="!leagueKnockout">
+                        <div class="min-h-full min-w-full p-3 sm:p-4 lg:p-6 pb-20"
+                             :style="editorMapWidth && editorMapHeight && editorMapScale <= editorFitScale + 0.001
+                                ? 'display:flex;align-items:flex-start;justify-content:center;'
+                                : ''">
+                            <div :style="editorMapWidth && editorMapHeight
+                                    ? `width:${editorMapWidth * editorMapScale}px;height:${editorMapHeight * editorMapScale}px;position:relative;`
+                                    : 'width:max-content;'">
+                                <div x-ref="editorMap"
+                                     class="flex flex-row items-stretch gap-4"
+                                     :style="editorMapWidth && editorMapHeight
+                                        ? `position:absolute;top:0;left:0;transform:scale(${editorMapScale});transform-origin:top left;width:max-content;`
+                                        : 'width:max-content;'">
+
+                                    {{-- Top half: rounds flow left → center --}}
+                                    <div class="shrink-0" x-show="editorTopColumns().length">
+                                        <div class="text-xs font-bold uppercase tracking-wide text-secondary mb-3">Top half</div>
+                                        <div class="inline-flex items-stretch gap-0">
+                                            <template x-for="col in editorTopColumns()" :key="col.key">
+                                                <div>
+                                                    <div class="flex flex-col px-1.5" style="min-width: 13.5rem;" x-show="col.type === 'round'">
+                                                        <div class="text-[10px] font-bold uppercase tracking-wide text-muted text-center mb-2 py-1"
+                                                             x-text="col.label"></div>
+                                                        <div class="flex flex-col justify-around flex-1"
+                                                             :style="`min-height:${editorHalfMinHeight()}rem`">
+                                                            <template x-for="match in (col.matches || [])" :key="col.key + '-m-' + match.index">
+                                                                <div class="relative flex items-center py-1.5 overflow-visible"
+                                                                     :style="`flex:1 1 0;min-height:${editorMatchMinHeight(col.round)}rem`">
+                                                                    <div class="w-full min-w-0 space-y-1.5" x-show="match.editable">
+                                                                        <template x-for="slotMeta in [{ slot: match.slot1, player: match.player1 }, { slot: match.slot2, player: match.player2 }]" :key="col.key + '-s-' + slotMeta.slot">
+                                                                            <div>
+                                                                                @include('tournaments.partials.ko-slot-editor-cell', ['mirrorRight' => false])
+                                                                            </div>
+                                                                        </template>
+                                                                    </div>
+                                                                    <div class="w-full rounded-xl border border-dashed border-theme bg-white/70 px-3 py-2.5 min-h-[3.5rem] flex flex-col justify-center"
+                                                                         x-show="!match.editable">
+                                                                        <div class="text-[10px] font-bold uppercase tracking-wide text-muted">Winner</div>
+                                                                        <div class="text-xs text-muted italic">From earlier round</div>
+                                                                    </div>
+                                                                    <div class="absolute top-1/2 -right-2 w-2 border-t border-secondary/50"
+                                                                         x-show="!col.isLastTowardFinal"></div>
+                                                                </div>
+                                                            </template>
+                                                        </div>
+                                                    </div>
+                                                    <div class="relative flex flex-col justify-around"
+                                                         style="width: 1.5rem; margin-top: 1.5rem;"
+                                                         :style="`min-height:${editorHalfMinHeight()}rem`"
+                                                         x-show="col.type === 'connector'">
+                                                        <template x-for="c in (col.connectors || [])" :key="col.key + '-c-' + c">
+                                                            <div class="relative flex-1">
+                                                                <div class="absolute left-0 right-1/2 top-[25%] border-t border-secondary/50"></div>
+                                                                <div class="absolute left-0 right-1/2 top-[75%] border-t border-secondary/50"></div>
+                                                                <div class="absolute left-1/2 top-[25%] bottom-[25%] border-l border-secondary/50"></div>
+                                                                <div class="absolute left-1/2 right-0 top-1/2 border-t border-secondary/50"></div>
+                                                            </div>
+                                                        </template>
+                                                    </div>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </div>
+
+                                    {{-- Final in the center --}}
+                                    <div class="shrink-0 flex flex-col justify-center items-center px-2 self-center"
+                                         x-show="editorFinalMatch()">
+                                        <div class="text-[10px] font-bold uppercase tracking-wide text-secondary text-center mb-2">Final</div>
+                                        <div class="w-60 space-y-1.5" x-show="editorFinalMatch() && editorFinalMatch().editable">
+                                            <template x-for="slotMeta in editorFinalSlots()" :key="'ed-final-s-' + slotMeta.slot">
+                                                <div>
+                                                    @include('tournaments.partials.ko-slot-editor-cell', ['mirrorRight' => false])
+                                                </div>
+                                            </template>
+                                        </div>
+                                        <div class="w-60 rounded-xl border border-dashed border-theme bg-white/70 px-3 py-3 min-h-[4rem] flex flex-col justify-center"
+                                             x-show="editorFinalMatch() && !editorFinalMatch().editable">
+                                            <div class="text-[10px] font-bold uppercase tracking-wide text-muted">Winner</div>
+                                            <div class="text-xs text-muted italic">Championship match</div>
+                                        </div>
+                                    </div>
+
+                                    {{-- Bottom half: rounds flow center ← right (mirrored) --}}
+                                    <div class="shrink-0" x-show="editorBottomColumns().length">
+                                        <div class="text-xs font-bold uppercase tracking-wide text-secondary mb-3 text-right">Bottom half</div>
+                                        <div class="inline-flex items-stretch gap-0">
+                                            <template x-for="col in editorBottomColumns()" :key="col.key">
+                                                <div>
+                                                    <div class="relative flex flex-col justify-around"
+                                                         style="width: 1.5rem; margin-top: 1.5rem;"
+                                                         :style="`min-height:${editorHalfMinHeight()}rem`"
+                                                         x-show="col.type === 'connector'">
+                                                        <template x-for="c in (col.connectors || [])" :key="col.key + '-c-' + c">
+                                                            <div class="relative flex-1">
+                                                                <div class="absolute right-0 left-1/2 top-[25%] border-t border-secondary/50"></div>
+                                                                <div class="absolute right-0 left-1/2 top-[75%] border-t border-secondary/50"></div>
+                                                                <div class="absolute right-1/2 top-[25%] bottom-[25%] border-r border-secondary/50"></div>
+                                                                <div class="absolute left-0 right-1/2 top-1/2 border-t border-secondary/50"></div>
+                                                            </div>
+                                                        </template>
+                                                    </div>
+                                                    <div class="flex flex-col px-1.5" style="min-width: 13.5rem;" x-show="col.type === 'round'">
+                                                        <div class="text-[10px] font-bold uppercase tracking-wide text-muted text-center mb-2 py-1"
+                                                             x-text="col.label"></div>
+                                                        <div class="flex flex-col justify-around flex-1"
+                                                             :style="`min-height:${editorHalfMinHeight()}rem`">
+                                                            <template x-for="match in (col.matches || [])" :key="col.key + '-m-' + match.index">
+                                                                <div class="relative flex items-center py-1.5 overflow-visible"
+                                                                     :style="`flex:1 1 0;min-height:${editorMatchMinHeight(col.round)}rem`">
+                                                                    <div class="w-full min-w-0 space-y-1.5" x-show="match.editable">
+                                                                        <template x-for="slotMeta in [{ slot: match.slot1, player: match.player1 }, { slot: match.slot2, player: match.player2 }]" :key="col.key + '-s-' + slotMeta.slot">
+                                                                            <div class="text-right">
+                                                                                @include('tournaments.partials.ko-slot-editor-cell', ['mirrorRight' => true])
+                                                                            </div>
+                                                                        </template>
+                                                                    </div>
+                                                                    <div class="w-full rounded-xl border border-dashed border-theme bg-white/70 px-3 py-2.5 min-h-[3.5rem] flex flex-col justify-center text-right"
+                                                                         x-show="!match.editable">
+                                                                        <div class="text-[10px] font-bold uppercase tracking-wide text-muted">Winner</div>
+                                                                        <div class="text-xs text-muted italic">From earlier round</div>
+                                                                    </div>
+                                                                </div>
+                                                            </template>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </div>
+
+                                    <p class="text-[11px] text-muted self-end" x-show="players.length < 2">Add at least 2 players to build a bracket.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -935,13 +1146,19 @@ function tieSheet(config) {
     return {
         players: config.players,
         poolCount: config.poolCount,
+        poolSizes: Array.isArray(config.poolSizes) && config.poolSizes.length
+            ? config.poolSizes.map(n => Math.max(1, parseInt(n, 10) || 1))
+            : [],
         editable: !!config.editable,
         knockoutOnly: !!config.knockoutOnly,
+        leagueKnockout: !!config.leagueKnockout,
         members: Array.isArray(config.members) ? config.members : [],
         csrfToken: config.csrfToken || '',
         addParticipantUrl: config.addParticipantUrl || '',
         removeParticipantUrl: config.removeParticipantUrl || '',
         tieSheetUrl: config.tieSheetUrl || '',
+        startEventUrl: config.startEventUrl || '',
+        eventShowUrl: config.eventShowUrl || '',
         tieSheetSaving: false,
         leftView: 'players',
         dragging: null,
@@ -950,9 +1167,21 @@ function tieSheet(config) {
         slotQuery: '',
         slotHighlightId: null,
         editorOpen: false,
+        editorPlayersOpen: false,
         editorQuery: '',
-        editorSidebarView: 'list',
+        editorSidebarView: 'pools',
+        bracketSizeFormOpen: false,
+        eligiblePlayerCount: 2,
+        totalSlots: 2,
+        byeCount: 0,
+        byeSlots: [],
         editorDirectoryOpen: false,
+        editorMapScale: 1,
+        editorFitScale: 1,
+        editorMapWidth: 0,
+        editorMapHeight: 0,
+        _editorRo: null,
+        _editorFitting: false,
         revealedSlot: null,
         lastRevealedSlot: null,
         lastRevealedName: '',
@@ -963,6 +1192,14 @@ function tieSheet(config) {
         poolDropTarget: null,
         poolSearchKey: null,
         poolSearchQuery: '',
+        init() {
+            if (! this.poolSizes.length) {
+                this.redistributePoolSizes(Math.max(this.players.length || 0, this.poolCount * 4, 2));
+            } else {
+                this.ensurePoolBuckets();
+            }
+            this.syncFirstRoundFromPlayers();
+        },
         filteredMembers() {
             const q = (this.directoryQuery || '').trim().toLowerCase();
             if (! q) return this.members;
@@ -992,6 +1229,7 @@ function tieSheet(config) {
                     this.players.push({
                         user_id: member.id,
                         name: member.name,
+                        guest: !!member.guest,
                         pool_number: 0,
                         bracket_slot: 0,
                     });
@@ -1031,6 +1269,7 @@ function tieSheet(config) {
         },
         poolNumbers() {
             const n = Math.max(1, parseInt(this.poolCount, 10) || 1);
+            if (n < 2) return [];
             return Array.from({ length: n }, (_, i) => i + 1);
         },
         poolLabel(n) {
@@ -1042,20 +1281,295 @@ function tieSheet(config) {
         unpooledPlayers() {
             return this.players.filter(p => !parseInt(p.pool_number, 10));
         },
+        normalizedPoolSizes() {
+            let n = Math.max(1, parseInt(this.poolCount, 10) || 1);
+            if (n > 16) n = 16;
+            const sizes = Array.isArray(this.poolSizes) ? [...this.poolSizes] : [];
+            while (sizes.length < n) {
+                sizes.push(Math.max(1, sizes[sizes.length - 1] || 4));
+            }
+            return sizes.slice(0, n).map(s => Math.max(1, Math.min(64, parseInt(s, 10) || 1)));
+        },
+        totalConfiguredPoolPlayers() {
+            return this.normalizedPoolSizes().reduce((sum, n) => sum + n, 0);
+        },
+        poolSizeFor(key) {
+            const pool = parseInt(key, 10) || 0;
+            if (pool < 1) return 0;
+            return this.normalizedPoolSizes()[pool - 1] || 0;
+        },
+        setPoolSize(index, value) {
+            const sizes = this.normalizedPoolSizes();
+            sizes[index] = Math.max(1, Math.min(64, parseInt(value, 10) || 1));
+            this.poolSizes = sizes;
+            this.poolCount = sizes.length;
+        },
+        rebuildPoolSizesFromCount() {
+            let n = Math.max(1, parseInt(this.poolCount, 10) || 1);
+            if (n > 16) n = 16;
+            this.poolCount = n;
+            const total = Math.max(n, this.totalConfiguredPoolPlayers() || this.players.length || n * 4);
+            this.redistributePoolSizes(total);
+        },
+        redistributePoolSizes(totalPlayers) {
+            let n = Math.max(1, parseInt(this.poolCount, 10) || 1);
+            if (n > 16) n = 16;
+            this.poolCount = n;
+            let total = Math.max(n, parseInt(totalPlayers, 10) || n);
+            if (total > 256) total = 256;
+            const base = Math.floor(total / n);
+            const extra = total % n;
+            const sizes = [];
+            for (let i = 0; i < n; i++) {
+                sizes.push(base + (i < extra ? 1 : 0));
+            }
+            this.poolSizes = sizes.map(s => Math.max(1, s));
+            this.players.forEach(p => {
+                const pool = parseInt(p.pool_number, 10) || 0;
+                if (pool > n) p.pool_number = 0;
+            });
+        },
+        ensurePoolBuckets() {
+            this.poolSizes = this.normalizedPoolSizes();
+            this.poolCount = this.poolSizes.length;
+            this.players.forEach(p => {
+                const pool = parseInt(p.pool_number, 10) || 0;
+                if (pool > this.poolCount) p.pool_number = 0;
+            });
+        },
+        clearAllPools() {
+            this.players.forEach(p => { p.pool_number = 0; });
+        },
+        snakeAssignPools() {
+            this.ensurePoolBuckets();
+            const n = Math.max(1, parseInt(this.poolCount, 10) || 1);
+            const sizes = this.normalizedPoolSizes();
+            const filled = Array.from({ length: n + 1 }, () => 0);
+            const ordered = this.shuffle([...this.players]);
+            ordered.forEach((player, index) => {
+                let chosen = 0;
+                const cycle = Math.floor(index / n);
+                for (let pos = 0; pos < n; pos++) {
+                    const pool = cycle % 2 === 0 ? (pos + 1) : (n - pos);
+                    if (filled[pool] < (sizes[pool - 1] || 0)) {
+                        chosen = pool;
+                        break;
+                    }
+                }
+                if (! chosen) {
+                    const pos = index % n;
+                    chosen = cycle % 2 === 0 ? (pos + 1) : (n - pos);
+                }
+                filled[chosen]++;
+                player.pool_number = chosen;
+            });
+        },
+        poolSeatRows(group) {
+            const players = group.players || [];
+            if (group.key === '0') {
+                return players.map(player => ({ player }));
+            }
+            const size = this.poolSizeFor(group.key);
+            const rows = [];
+            for (let i = 0; i < size; i++) {
+                rows.push({ player: players[i] || null });
+            }
+            // If over capacity, still show overflow players.
+            for (let i = size; i < players.length; i++) {
+                rows.push({ player: players[i] });
+            }
+            return rows;
+        },
+        editorLeagueGroups() {
+            this.ensurePoolBuckets();
+            const sizes = this.normalizedPoolSizes();
+            return sizes.map((size, index) => {
+                const key = String(index + 1);
+                const players = this.players.filter(p => parseInt(p.pool_number, 10) === index + 1);
+                return {
+                    key,
+                    label: 'Group ' + this.poolLabel(index + 1),
+                    size,
+                    filled: players.length,
+                    players,
+                    seats: this.poolSeatRows({ key, players }),
+                };
+            });
+        },
         nextPowerOfTwo(n) {
             let p = 1;
             while (p < n) p *= 2;
             return p;
         },
+        isPowerOfTwo(n) {
+            const v = parseInt(n, 10) || 0;
+            return v >= 2 && (v & (v - 1)) === 0;
+        },
+        standardSlotOptions() {
+            const sizes = [];
+            for (let size = 2; size <= 256; size *= 2) {
+                sizes.push(size);
+            }
+            return sizes;
+        },
+        defaultEligiblePlayerCount() {
+            return Math.max(2, this.players.length || 0);
+        },
+        defaultFirstRoundOption() {
+            const n = Math.max(2, parseInt(this.eligiblePlayerCount, 10) || this.defaultEligiblePlayerCount());
+            const size = this.nextPowerOfTwo(Math.min(256, n));
+            return { players: n, size, byes: Math.max(0, size - n) };
+        },
+        computedByeCount() {
+            const n = Math.max(0, parseInt(this.eligiblePlayerCount, 10) || 0);
+            const slots = parseInt(this.totalSlots, 10) || 0;
+            return Math.max(0, slots - n);
+        },
+        syncByeCountFromInputs() {
+            this.byeCount = this.computedByeCount();
+        },
+        onEligiblePlayerCountChange() {
+            let n = parseInt(this.eligiblePlayerCount, 10) || 0;
+            if (n < 2) n = 2;
+            if (n > 256) n = 256;
+            this.eligiblePlayerCount = n;
+            // Keep slots large enough for the chosen player count by default when needed.
+            if ((parseInt(this.totalSlots, 10) || 0) < n) {
+                this.totalSlots = this.nextPowerOfTwo(n);
+            }
+            this.syncByeCountFromInputs();
+        },
+        isFirstRoundConfigValid() {
+            const n = parseInt(this.eligiblePlayerCount, 10) || 0;
+            const slots = parseInt(this.totalSlots, 10) || 0;
+            if (n < 2 || n > 256) return false;
+            if (! this.isPowerOfTwo(slots) || slots < 2 || slots > 256) return false;
+            return slots >= n;
+        },
         bracketSize() {
-            return this.nextPowerOfTwo(Math.max(2, this.players.length || 0));
+            if (this.isFirstRoundConfigValid()) {
+                return parseInt(this.totalSlots, 10);
+            }
+            return this.defaultFirstRoundOption().size;
+        },
+        firstRoundMatchCount() {
+            return Math.max(1, Math.floor(this.bracketSize() / 2));
+        },
+        syncFirstRoundFromPlayers() {
+            this.eligiblePlayerCount = this.defaultEligiblePlayerCount();
+            const opt = this.defaultFirstRoundOption();
+            this.eligiblePlayerCount = opt.players;
+            this.totalSlots = opt.size;
+            this.byeCount = opt.byes;
+            this.placeByeSlots({ quiet: true });
+        },
+        resetFirstRoundDefaults() {
+            this.syncFirstRoundFromPlayers();
+            this.refreshBracketDiagram();
+        },
+        normalizeBracketSizeInputs() {
+            let n = parseInt(this.eligiblePlayerCount, 10) || 0;
+            if (n < 2) n = 2;
+            if (n > 256) n = 256;
+            this.eligiblePlayerCount = n;
+
+            let slots = parseInt(this.totalSlots, 10) || 0;
+            if (! this.isPowerOfTwo(slots) || slots < 2 || slots > 256) {
+                slots = this.nextPowerOfTwo(Math.min(256, n));
+            }
+            if (slots < n) {
+                slots = this.nextPowerOfTwo(Math.min(256, n));
+            }
+            this.totalSlots = slots;
+            this.syncByeCountFromInputs();
+            return this.isFirstRoundConfigValid();
+        },
+        refreshBracketDiagram() {
+            if (! this.normalizeBracketSizeInputs()) {
+                alert('Total players must be at least 2 and cannot exceed total slots (2–256).');
+                return;
+            }
+
+            const size = this.bracketSize();
+            this.players.forEach(p => {
+                const slot = parseInt(p.bracket_slot, 10) || 0;
+                if (slot > size) p.bracket_slot = 0;
+            });
+
+            this.placeByeSlots({ quiet: true });
+            if (this.editorOpen) {
+                this.$nextTick(() => requestAnimationFrame(() => this.fitEditorMap()));
+            }
+        },
+        byePairSlot(slot) {
+            const s = parseInt(slot, 10) || 0;
+            if (s < 1) return 0;
+            return s % 2 === 0 ? s - 1 : s + 1;
+        },
+        isByeSlot(slot) {
+            return this.byeSlots.includes(parseInt(slot, 10));
+        },
+        placeByeSlots(options = {}) {
+            const size = this.bracketSize();
+            this.syncByeCountFromInputs();
+            const byes = this.isFirstRoundConfigValid()
+                ? this.computedByeCount()
+                : Math.max(0, size - (parseInt(this.eligiblePlayerCount, 10) || 0));
+            const positions = [];
+            if (byes > 0) {
+                for (let i = 0; i < byes; i++) {
+                    let pos = 1 + Math.floor(i * size / byes);
+                    pos = Math.max(1, Math.min(size, pos));
+                    if (pos % 2 === 0) pos -= 1;
+                    // Bye occupies the even slot opposite an odd player slot when possible.
+                    const byeSlot = pos + 1;
+                    if (byeSlot <= size && ! positions.includes(byeSlot)) {
+                        positions.push(byeSlot);
+                    } else if (! positions.includes(pos)) {
+                        positions.push(pos);
+                    }
+                }
+                for (let s = 2; s <= size && positions.length < byes; s += 2) {
+                    if (! positions.includes(s)) positions.push(s);
+                }
+            }
+            this.byeSlots = positions.slice(0, byes);
+
+            // Clear players sitting on bye slots.
+            this.players.forEach(p => {
+                const slot = parseInt(p.bracket_slot, 10) || 0;
+                if (this.byeSlots.includes(slot)) {
+                    p.bracket_slot = 0;
+                }
+            });
+
+            if (! options.quiet && this.editorOpen) {
+                this.$nextTick(() => requestAnimationFrame(() => this.fitEditorMap()));
+            }
+        },
+        markSlotAsBye(slot) {
+            if (! this.editable) return;
+            const s = parseInt(slot, 10) || 0;
+            if (s < 1) return;
+            const player = this.playerInSlot(s);
+            if (player) player.bracket_slot = 0;
+            if (! this.byeSlots.includes(s)) {
+                this.byeSlots = [...this.byeSlots, s];
+            }
+            this.byeCount = this.byeSlots.length;
+            this.eligiblePlayerCount = Math.max(2, this.bracketSize() - this.byeCount);
+            this.syncByeCountFromInputs();
+            this.closeSlotPicker();
+        },
+        clearByeSlot(slot) {
+            const s = parseInt(slot, 10) || 0;
+            this.byeSlots = this.byeSlots.filter(x => x !== s);
+            this.byeCount = this.byeSlots.length;
+            this.eligiblePlayerCount = Math.max(2, this.bracketSize() - this.byeCount);
+            this.syncByeCountFromInputs();
         },
         fixtureRoundLabel() {
-            const size = this.bracketSize();
-            if (size <= 2) return 'Final';
-            if (size === 4) return 'Semi-finals';
-            if (size === 8) return 'Quarter-finals';
-            return 'Round of ' + size;
+            return this.editorRoundLabelFromMatchCount(this.firstRoundMatchCount());
         },
         playerInSlot(slot) {
             return this.players.find(p => parseInt(p.bracket_slot, 10) === slot) || null;
@@ -1084,8 +1598,7 @@ function tieSheet(config) {
             return matches;
         },
         showFixtures() {
-            this.closeSlotPicker();
-            this.leftView = 'fixtures';
+            this.openEditor();
         },
         handleEscape() {
             if (this.slotPicker != null) {
@@ -1096,17 +1609,44 @@ function tieSheet(config) {
                 this.closePoolSearch();
                 return;
             }
+            if (this.editorOpen && this.editorPlayersOpen && window.matchMedia('(max-width: 1023px)').matches) {
+                this.editorPlayersOpen = false;
+                return;
+            }
             if (this.editorOpen) {
                 this.closeEditor();
             }
         },
+        openEditorSidebar(view) {
+            const next = view === 'pools' ? 'pools' : 'list';
+            const isMobile = window.matchMedia('(max-width: 1023px)').matches;
+            if (isMobile && this.editorPlayersOpen && this.editorSidebarView === next) {
+                this.editorPlayersOpen = false;
+                return;
+            }
+            this.editorSidebarView = next;
+            this.editorPlayersOpen = true;
+        },
         openEditor() {
             if (! this.editable) return;
-            this.leftView = 'fixtures';
+            this.leftView = 'players';
             this.closeSlotPicker();
             this.closePoolSearch();
             this.editorOpen = true;
+            this.editorSidebarView = 'pools';
+            this.editorPlayersOpen = window.matchMedia('(min-width: 1024px)').matches;
+            this.ensurePoolBuckets();
+            if (! this.isFirstRoundConfigValid()) {
+                this.syncFirstRoundFromPlayers();
+            } else {
+                this.placeByeSlots({ quiet: true });
+            }
             document.body.classList.add('overflow-hidden');
+            this.$nextTick(() => {
+                this.bindEditorResize();
+                this.bindEditorGestureZoom();
+                requestAnimationFrame(() => this.fitEditorMap());
+            });
         },
         closeEditor() {
             this.closeSlotPicker();
@@ -1118,8 +1658,195 @@ function tieSheet(config) {
                 clearTimeout(this._revealTimer);
                 this._revealTimer = null;
             }
+            this.unbindEditorResize();
+            this.unbindEditorGestureZoom();
             this.editorOpen = false;
+            this.editorPlayersOpen = false;
             document.body.classList.remove('overflow-hidden');
+        },
+        clampEditorScale(scale) {
+            const min = Math.min(0.2, this.editorFitScale || 0.2);
+            return Math.min(2.5, Math.max(min, scale));
+        },
+        roundEditorScale(scale) {
+            return Math.round(this.clampEditorScale(scale) * 100) / 100;
+        },
+        zoomEditorIn() {
+            this.zoomEditorBy(1.12);
+        },
+        zoomEditorOut() {
+            this.zoomEditorBy(1 / 1.12);
+        },
+        resetEditorZoom() {
+            this.editorMapScale = this.editorFitScale || 1;
+        },
+        zoomEditorBy(factor, clientX = null, clientY = null) {
+            const viewport = this.$refs.editorViewport;
+            if (! viewport) {
+                this.editorMapScale = this.roundEditorScale(this.editorMapScale * factor);
+                return;
+            }
+
+            const rect = viewport.getBoundingClientRect();
+            const cx = clientX == null ? rect.left + rect.width / 2 : clientX;
+            const cy = clientY == null ? rect.top + rect.height / 2 : clientY;
+            const oldScale = this.editorMapScale || 1;
+            const next = this.roundEditorScale(oldScale * factor);
+            if (Math.abs(next - oldScale) < 0.001) return;
+
+            const offsetX = cx - rect.left;
+            const offsetY = cy - rect.top;
+            const contentX = (viewport.scrollLeft + offsetX) / oldScale;
+            const contentY = (viewport.scrollTop + offsetY) / oldScale;
+
+            this.editorMapScale = next;
+            this.$nextTick(() => {
+                viewport.scrollLeft = contentX * next - offsetX;
+                viewport.scrollTop = contentY * next - offsetY;
+            });
+        },
+        onEditorWheelZoom(event) {
+            if (this.slotPicker != null || this.poolSearchKey != null) return;
+            event.preventDefault();
+            const direction = event.deltaY > 0 ? 1 / 1.08 : 1.08;
+            this.zoomEditorBy(direction, event.clientX, event.clientY);
+        },
+        editorTouchDistance(touches) {
+            const dx = touches[0].clientX - touches[1].clientX;
+            const dy = touches[0].clientY - touches[1].clientY;
+            return Math.hypot(dx, dy);
+        },
+        editorTouchCenter(touches) {
+            return {
+                x: (touches[0].clientX + touches[1].clientX) / 2,
+                y: (touches[0].clientY + touches[1].clientY) / 2,
+            };
+        },
+        onEditorTouchStartZoom(event) {
+            if (event.touches.length !== 2) return;
+            this._editorPinchStartDist = this.editorTouchDistance(event.touches);
+            this._editorPinchStartScale = this.editorMapScale;
+        },
+        onEditorTouchMoveZoom(event) {
+            if (event.touches.length !== 2 || ! this._editorPinchStartDist) return;
+            event.preventDefault();
+            const dist = this.editorTouchDistance(event.touches);
+            if (dist < 1) return;
+            const next = this.roundEditorScale(this._editorPinchStartScale * (dist / this._editorPinchStartDist));
+            const oldScale = this.editorMapScale || 1;
+            if (Math.abs(next - oldScale) < 0.001) return;
+
+            const viewport = this.$refs.editorViewport;
+            const center = this.editorTouchCenter(event.touches);
+            if (! viewport) {
+                this.editorMapScale = next;
+                return;
+            }
+
+            const rect = viewport.getBoundingClientRect();
+            const offsetX = center.x - rect.left;
+            const offsetY = center.y - rect.top;
+            const contentX = (viewport.scrollLeft + offsetX) / oldScale;
+            const contentY = (viewport.scrollTop + offsetY) / oldScale;
+            this.editorMapScale = next;
+            this.$nextTick(() => {
+                viewport.scrollLeft = contentX * next - offsetX;
+                viewport.scrollTop = contentY * next - offsetY;
+            });
+        },
+        onEditorTouchEndZoom(event) {
+            if (event.touches.length < 2) {
+                this._editorPinchStartDist = null;
+                this._editorPinchStartScale = null;
+            }
+        },
+        bindEditorResize() {
+            this.unbindEditorResize();
+            if (! this.$refs.editorViewport || typeof ResizeObserver === 'undefined') {
+                window.addEventListener('resize', this._onEditorWinResize = () => this.fitEditorMap());
+                return;
+            }
+            this._editorRo = new ResizeObserver(() => {
+                if (this._editorFitting) return;
+                // Keep following the viewport only while still at the fitted zoom.
+                if (Math.abs(this.editorMapScale - this.editorFitScale) < 0.02) {
+                    this.fitEditorMap();
+                }
+            });
+            this._editorRo.observe(this.$refs.editorViewport);
+        },
+        unbindEditorResize() {
+            if (this._editorRo) {
+                this._editorRo.disconnect();
+                this._editorRo = null;
+            }
+            if (this._onEditorWinResize) {
+                window.removeEventListener('resize', this._onEditorWinResize);
+                this._onEditorWinResize = null;
+            }
+        },
+        bindEditorGestureZoom() {
+            this.unbindEditorGestureZoom();
+            const viewport = this.$refs.editorViewport;
+            if (! viewport) return;
+            this._onEditorWheelZoom = (event) => this.onEditorWheelZoom(event);
+            this._onEditorTouchStartZoom = (event) => this.onEditorTouchStartZoom(event);
+            this._onEditorTouchMoveZoom = (event) => this.onEditorTouchMoveZoom(event);
+            this._onEditorTouchEndZoom = (event) => this.onEditorTouchEndZoom(event);
+            viewport.addEventListener('wheel', this._onEditorWheelZoom, { passive: false });
+            viewport.addEventListener('touchstart', this._onEditorTouchStartZoom, { passive: true });
+            viewport.addEventListener('touchmove', this._onEditorTouchMoveZoom, { passive: false });
+            viewport.addEventListener('touchend', this._onEditorTouchEndZoom, { passive: true });
+            viewport.addEventListener('touchcancel', this._onEditorTouchEndZoom, { passive: true });
+        },
+        unbindEditorGestureZoom() {
+            const viewport = this.$refs.editorViewport;
+            if (viewport && this._onEditorWheelZoom) {
+                viewport.removeEventListener('wheel', this._onEditorWheelZoom);
+                viewport.removeEventListener('touchstart', this._onEditorTouchStartZoom);
+                viewport.removeEventListener('touchmove', this._onEditorTouchMoveZoom);
+                viewport.removeEventListener('touchend', this._onEditorTouchEndZoom);
+                viewport.removeEventListener('touchcancel', this._onEditorTouchEndZoom);
+            }
+            this._onEditorWheelZoom = null;
+            this._onEditorTouchStartZoom = null;
+            this._onEditorTouchMoveZoom = null;
+            this._onEditorTouchEndZoom = null;
+            this._editorPinchStartDist = null;
+            this._editorPinchStartScale = null;
+        },
+        fitEditorMap() {
+            if (! this.editorOpen || this._editorFitting) return;
+            const viewport = this.$refs.editorViewport;
+            const map = this.$refs.editorMap;
+            if (! viewport || ! map) return;
+
+            this._editorFitting = true;
+            this.editorMapScale = 1;
+            this.editorMapWidth = 0;
+            this.editorMapHeight = 0;
+
+            this.$nextTick(() => {
+                try {
+                    const naturalW = map.scrollWidth;
+                    const naturalH = map.scrollHeight;
+                    if (! naturalW || ! naturalH) return;
+
+                    const pad = 24;
+                    const scale = Math.min(
+                        1,
+                        (viewport.clientWidth - pad) / naturalW,
+                        (viewport.clientHeight - pad) / naturalH
+                    );
+
+                    this.editorMapWidth = naturalW;
+                    this.editorMapHeight = naturalH;
+                    this.editorFitScale = Math.max(0.2, scale);
+                    this.editorMapScale = this.editorFitScale;
+                } finally {
+                    this._editorFitting = false;
+                }
+            });
         },
         async persistTieSheet() {
             if (! this.editable || ! this.tieSheetUrl) {
@@ -1129,6 +1856,9 @@ function tieSheet(config) {
             const body = new FormData();
             body.append('_token', this.csrfToken);
             body.append('pool_count', String(Math.max(1, parseInt(this.poolCount, 10) || 1)));
+            this.normalizedPoolSizes().forEach((size, i) => {
+                body.append(`pool_sizes[${i}]`, String(size));
+            });
 
             this.players.forEach((p, i) => {
                 body.append(`assignments[${i}][user_id]`, String(p.user_id));
@@ -1150,15 +1880,56 @@ function tieSheet(config) {
                 throw new Error('Could not save fixtures.');
             }
         },
-        async saveTieSheetAndClose() {
+        async saveAndCreateFixtures() {
             if (this.tieSheetSaving) return;
+            if (this.players.length < 2) {
+                alert('Add at least 2 players before saving fixtures.');
+                return;
+            }
+
+            let message;
+            if (this.leagueKnockout) {
+                const unpooled = this.unpooledPlayers().length;
+                message = unpooled > 0
+                    ? unpooled + ' player(s) are not in a league group yet. Save and create league fixtures anyway? Unpooled players may be auto-assigned.'
+                    : 'Save groups and create league round-robin fixtures? Knockouts begin after the league stage.';
+            } else {
+                const unassigned = this.unassignedPlayers().length;
+                message = unassigned > 0
+                    ? unassigned + ' player(s) are not in bracket slots yet. Save and create fixtures anyway? Unplaced players may be auto-assigned.'
+                    : 'Save this bracket and create playable fixtures? You can enter scores after this.';
+            }
+            if (! confirm(message)) return;
+
             this.tieSheetSaving = true;
             try {
                 await this.persistTieSheet();
-                this.closeEditor();
+
+                if (! this.startEventUrl) {
+                    throw new Error('Saving fixtures is not available right now.');
+                }
+
+                const body = new FormData();
+                body.append('_token', this.csrfToken);
+
+                const response = await fetch(this.startEventUrl, {
+                    method: 'POST',
+                    body,
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Accept': 'text/html',
+                    },
+                    credentials: 'same-origin',
+                    redirect: 'follow',
+                });
+
+                if (! response.ok) {
+                    throw new Error('Could not save fixtures.');
+                }
+
+                window.location.assign(this.eventShowUrl || window.location.href);
             } catch (error) {
                 alert(error.message || 'Could not save fixtures.');
-            } finally {
                 this.tieSheetSaving = false;
             }
         },
@@ -1179,30 +1950,26 @@ function tieSheet(config) {
             });
 
             const byPool = new Map();
+            const unit = this.leagueKnockout ? 'Group ' : 'Pool ';
             this.poolNumbers().forEach(pool => {
                 byPool.set(pool, {
                     key: String(pool),
-                    label: 'Pool ' + this.poolLabel(pool),
+                    label: unit + this.poolLabel(pool),
                     players: [],
                 });
             });
 
             const unpooled = {
                 key: '0',
-                label: 'Unpooled',
+                label: this.poolNumbers().length
+                    ? 'Unpooled'
+                    : (this.leagueKnockout ? 'All players (no groups yet)' : 'All players (no pools yet)'),
                 players: [],
             };
 
             players.forEach(player => {
                 const pool = parseInt(player.pool_number, 10) || 0;
-                if (pool > 0) {
-                    if (! byPool.has(pool)) {
-                        byPool.set(pool, {
-                            key: String(pool),
-                            label: 'Pool ' + this.poolLabel(pool),
-                            players: [],
-                        });
-                    }
+                if (pool > 0 && byPool.has(pool)) {
                     byPool.get(pool).players.push(player);
                 } else {
                     unpooled.players.push(player);
@@ -1274,6 +2041,146 @@ function tieSheet(config) {
             const mid = Math.ceil(matches.length / 2);
             return half === 'top' ? matches.slice(0, mid) : matches.slice(mid);
         },
+        editorMatchCounts() {
+            const counts = [];
+            let matches = this.firstRoundMatchCount();
+            while (matches >= 1) {
+                counts.push(matches);
+                if (matches === 1) break;
+                matches = Math.ceil(matches / 2);
+            }
+            return counts;
+        },
+        editorRoundLabelFromMatchCount(matchCount) {
+            if (matchCount <= 1) return 'Final';
+            if (matchCount === 2) return 'Semi-finals';
+            if (matchCount === 4) return 'Quarter-finals';
+            return 'Round of ' + (matchCount * 2);
+        },
+        editorRoundLabel(totalRounds, round) {
+            const counts = this.editorMatchCounts();
+            const matchCount = counts[round - 1] || 1;
+            return this.editorRoundLabelFromMatchCount(matchCount);
+        },
+        editorHalfRounds() {
+            const counts = this.editorMatchCounts();
+            const totalRounds = counts.length;
+            const halfRounds = [];
+            for (let round = 1; round < totalRounds; round++) {
+                const matchesInRound = counts[round - 1];
+                const matches = [];
+                for (let i = 1; i <= matchesInRound; i++) {
+                    if (round === 1) {
+                        const slot1 = (i * 2) - 1;
+                        const slot2 = i * 2;
+                        matches.push({
+                            index: i,
+                            editable: true,
+                            slot1,
+                            slot2,
+                            player1: this.playerInSlot(slot1),
+                            player2: this.playerInSlot(slot2),
+                        });
+                    } else {
+                        matches.push({ index: i, editable: false });
+                    }
+                }
+                const mid = Math.ceil(matches.length / 2);
+                halfRounds.push({
+                    round,
+                    label: this.editorRoundLabelFromMatchCount(matchesInRound),
+                    top: matches.slice(0, mid),
+                    bottom: matches.slice(mid),
+                    isLastTowardFinal: round === totalRounds - 1,
+                });
+            }
+            return halfRounds;
+        },
+        editorHalfRoundsBottom() {
+            return this.editorHalfRounds()
+                .slice()
+                .reverse()
+                .map((round, index) => ({
+                    ...round,
+                    isFirstTowardFinal: index === 0,
+                }));
+        },
+        editorTopColumns() {
+            const cols = [];
+            this.editorHalfRounds().forEach(round => {
+                cols.push({
+                    key: 'top-r-' + round.round,
+                    type: 'round',
+                    round: round.round,
+                    label: round.label,
+                    matches: round.top,
+                    isLastTowardFinal: round.isLastTowardFinal,
+                });
+                if (! round.isLastTowardFinal) {
+                    cols.push({
+                        key: 'top-c-' + round.round,
+                        type: 'connector',
+                        connectors: this.editorConnectorCount(round.top.length),
+                    });
+                }
+            });
+            return cols;
+        },
+        editorBottomColumns() {
+            const cols = [];
+            this.editorHalfRoundsBottom().forEach(round => {
+                if (! round.isFirstTowardFinal) {
+                    cols.push({
+                        key: 'bot-c-' + round.round,
+                        type: 'connector',
+                        connectors: this.editorConnectorCount(round.bottom.length),
+                    });
+                }
+                cols.push({
+                    key: 'bot-r-' + round.round,
+                    type: 'round',
+                    round: round.round,
+                    label: round.label,
+                    matches: round.bottom,
+                });
+            });
+            return cols;
+        },
+        editorFinalMatch() {
+            const size = this.bracketSize();
+            if (size < 2) return null;
+            const counts = this.editorMatchCounts();
+            if (counts.length <= 1) {
+                return {
+                    editable: true,
+                    slot1: 1,
+                    slot2: 2,
+                    player1: this.playerInSlot(1),
+                    player2: this.playerInSlot(2),
+                };
+            }
+            return { editable: false };
+        },
+        editorFinalSlots() {
+            const final = this.editorFinalMatch();
+            if (! final || ! final.editable) return [];
+            return [
+                { slot: final.slot1, player: final.player1 },
+                { slot: final.slot2, player: final.player2 },
+            ];
+        },
+        editorHalfMinHeight() {
+            const first = this.editorHalfRounds()[0];
+            const count = first ? Math.max(1, first.top.length) : 1;
+            return Math.max(14, count * this.editorMatchMinHeight(1));
+        },
+        editorMatchMinHeight(round) {
+            return round === 1 ? 8.2 : 5.5;
+        },
+        editorConnectorCount(matchCount) {
+            const n = Math.max(1, Math.floor((matchCount || 0) / 2));
+            return Array.from({ length: n }, (_, i) => i + 1);
+        },
         clearAllSlots() {
             if (! this.editable) return;
             this.players.forEach(p => { p.bracket_slot = 0; });
@@ -1314,6 +2221,22 @@ function tieSheet(config) {
 
             return fixedBySlot;
         },
+        startOneByOneReveal() {
+            if (! this.editable || ! this.editorOpen) return;
+            if (this.players.length < 2) {
+                alert('Need at least 2 players for a knockout bracket.');
+                return;
+            }
+
+            if (this.unassignedPlayers().length === 0) {
+                if (! confirm('Clear current bracket slots and place players one by one?')) {
+                    return;
+                }
+                this.clearAllSlots();
+            }
+
+            this.$nextTick(() => this.revealNextKoSlot());
+        },
         revealNextKoSlot() {
             if (! this.editable || ! this.editorOpen) return;
             if (this.players.length < 2) {
@@ -1333,7 +2256,12 @@ function tieSheet(config) {
             }
 
             // Walk slots in order (bye-aware player slots first), fill the next empty one.
-            const preferredOrder = this.playerSlotsWithSpreadByes(this.players.length)
+            const eligible = Math.max(2, parseInt(this.eligiblePlayerCount, 10) || this.players.length);
+            if (Object.keys(fixedBySlot).length >= eligible) {
+                alert('Eligible player slots are full (' + eligible + ').');
+                return;
+            }
+            const preferredOrder = this.playerSlotsWithSpreadByes(eligible)
                 .slice()
                 .sort((a, b) => a - b);
             let nextSlot = preferredOrder.find(slot => ! fixedBySlot[slot]);
@@ -1480,6 +2408,7 @@ function tieSheet(config) {
                 target.bracket_slot = fromSlot > 0 ? fromSlot : 0;
             }
             player.bracket_slot = slot;
+            this.clearByeSlot(slot);
             this.closeSlotPicker();
         },
         clearSlot(slot) {
@@ -1508,30 +2437,26 @@ function tieSheet(config) {
             return round;
         },
         playerSlotsWithSpreadByes(playerCount) {
-            const size = this.nextPowerOfTwo(Math.max(2, playerCount));
-            const byes = size - playerCount;
-            const byePositions = [];
-            if (byes > 0) {
-                for (let i = 0; i < byes; i++) {
-                    let pos = 1 + Math.floor(i * size / byes);
-                    pos = Math.max(1, Math.min(size, pos));
-                    if (pos % 2 === 0) pos -= 1;
-                    byePositions.push(pos);
-                }
-                const unique = [...new Set(byePositions)];
-                for (let s = 1; s <= size && unique.length < byes; s += 2) {
-                    if (! unique.includes(s)) unique.push(s);
-                }
-                byePositions.length = 0;
-                byePositions.push(...unique.slice(0, byes));
+            const size = this.bracketSize();
+            const byes = this.isFirstRoundConfigValid()
+                ? (parseInt(this.byeCount, 10) || 0)
+                : Math.max(0, size - playerCount);
+
+            // Prefer configured byeSlots when they match the bye count.
+            let emptyByeSlots = this.byeSlots.filter(s => s >= 1 && s <= size);
+            if (emptyByeSlots.length !== byes) {
+                this.placeByeSlots({ quiet: true });
+                emptyByeSlots = this.byeSlots.filter(s => s >= 1 && s <= size);
             }
 
             const playerSlots = [];
             for (let pair = 0; pair < size / 2; pair++) {
                 const left = pair * 2 + 1;
                 const right = pair * 2 + 2;
-                if (byePositions.includes(left)) {
+                if (emptyByeSlots.includes(right)) {
                     playerSlots.push(left);
+                } else if (emptyByeSlots.includes(left)) {
+                    playerSlots.push(right);
                 } else {
                     playerSlots.push(left, right);
                 }
@@ -1594,7 +2519,10 @@ function tieSheet(config) {
         buildBracketSeparatedByPool(playerList) {
             const players = [...playerList];
             const n = players.length;
-            const size = this.nextPowerOfTwo(Math.max(2, n));
+            if (! this.isFirstRoundConfigValid()) {
+                this.syncFirstRoundFromPlayers();
+            }
+            const size = this.bracketSize();
             const slots = {};
             for (let s = 1; s <= size; s++) slots[s] = null;
 
@@ -1618,26 +2546,40 @@ function tieSheet(config) {
         },
         randomizeKoSlots() {
             if (!this.editable) return;
+            if (! this.normalizeBracketSizeInputs()) {
+                alert('Set total players and a valid slot size first.');
+                return;
+            }
             if (this.players.length < 2) {
-                alert('Need at least 2 players for a knockout bracket.');
+                alert('Need at least 2 registered players to place.');
                 return;
             }
 
-            const slots = this.buildBracketSeparatedByPool(this.players);
+            const eligible = Math.max(2, parseInt(this.eligiblePlayerCount, 10) || 2);
+            const toPlace = this.shuffle([...this.players]).slice(0, Math.min(eligible, this.players.length));
+            const slots = this.buildBracketSeparatedByPool(toPlace);
 
             this.players.forEach(p => { p.bracket_slot = 0; });
             Object.entries(slots).forEach(([slot, player]) => {
                 if (player) player.bracket_slot = parseInt(slot, 10);
             });
 
+            this.placeByeSlots({ quiet: true });
             if (this.knockoutOnly) {
-                this.leftView = 'fixtures';
+                this.leftView = 'players';
+            }
+            if (this.editorOpen) {
+                this.$nextTick(() => requestAnimationFrame(() => this.fitEditorMap()));
             }
         },
         autocompleteKoSlots() {
             if (! this.editable) return;
+            if (! this.normalizeBracketSizeInputs()) {
+                alert('Set total players and a valid slot size first.');
+                return;
+            }
             if (this.players.length < 2) {
-                alert('Need at least 2 players for a knockout bracket.');
+                alert('Need at least 2 registered players to place.');
                 return;
             }
 
@@ -1655,16 +2597,22 @@ function tieSheet(config) {
                 }
             });
 
-            const remaining = this.players.filter(p => ! Object.values(fixedBySlot).includes(p));
+            const eligible = Math.max(2, parseInt(this.eligiblePlayerCount, 10) || 2);
+            const alreadyPlaced = Object.keys(fixedBySlot).length;
+            const seatsLeft = Math.max(0, eligible - alreadyPlaced);
+            const remaining = this.players
+                .filter(p => ! Object.values(fixedBySlot).includes(p))
+                .slice(0, seatsLeft);
             if (! remaining.length) {
-                alert('All players are already placed.');
+                alert(seatsLeft === 0
+                    ? 'Eligible player slots are already full (' + eligible + ').'
+                    : 'All players are already placed.');
                 return;
             }
 
-            const available = [];
-            for (let s = 1; s <= size; s++) {
-                if (! used.has(s)) available.push(s);
-            }
+            this.placeByeSlots({ quiet: true });
+            const available = this.playerSlotsWithSpreadByes(eligible)
+                .filter(s => ! used.has(s) && ! this.isByeSlot(s));
             if (! available.length) {
                 alert('No empty slots left to fill.');
                 return;
@@ -1687,18 +2635,26 @@ function tieSheet(config) {
                 player.bracket_slot = parseInt(slot, 10);
             });
 
+            this.placeByeSlots({ quiet: true });
             if (this.knockoutOnly) {
-                this.leftView = 'fixtures';
+                this.leftView = 'players';
+            }
+            if (this.editorOpen) {
+                this.$nextTick(() => requestAnimationFrame(() => this.fitEditorMap()));
             }
         },
         slotDropClasses(slot, occupant) {
+            const byeClass = this.isByeSlot(slot) && ! occupant ? 'border-dashed border-secondary/50 bg-secondary-soft/40' : '';
             if (this.dropTargetSlot !== slot) {
-                return this.dragging ? 'ring-1 ring-secondary/30' : '';
+                return [byeClass, this.dragging ? 'ring-1 ring-secondary/30' : ''].filter(Boolean).join(' ');
             }
 
-            return occupant && this.dragging?.user_id !== occupant.user_id
-                ? 'ring-2 ring-secondary border-secondary bg-secondary-soft'
-                : 'ring-2 ring-secondary border-secondary bg-secondary-soft';
+            return [
+                byeClass,
+                occupant && this.dragging?.user_id !== occupant.user_id
+                    ? 'ring-2 ring-secondary border-secondary bg-secondary-soft'
+                    : 'ring-2 ring-secondary border-secondary bg-secondary-soft',
+            ].filter(Boolean).join(' ');
         },
         setDropTargetSlot(slot) {
             if (!this.editable || !this.dragging) return;
@@ -1734,6 +2690,7 @@ function tieSheet(config) {
                 target.bracket_slot = fromSlot > 0 ? fromSlot : 0;
             }
             this.dragging.bracket_slot = slot;
+            this.clearByeSlot(slot);
             this.dragging = null;
             this.dropTargetSlot = null;
         },

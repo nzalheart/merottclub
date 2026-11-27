@@ -21,6 +21,14 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
     /** @use HasFactory<UserFactory> */
     use CanResetPassword, HasFactory, Notifiable;
 
+    public const ROLE_ADMIN = 'admin';
+
+    public const ROLE_MANAGER = 'manager';
+
+    public const ROLE_MEMBER = 'member';
+
+    public const ROLE_GUEST = 'guest';
+
     public const GENDERS = [
         'female' => 'Female',
         'male' => 'Male',
@@ -34,6 +42,7 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
         'role',
         'phone',
         'address',
+        'team',
         'date_of_birth',
         'gender',
         'status',
@@ -56,20 +65,45 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
 
     public function isAdmin(): bool
     {
-        return $this->role === 'admin';
+        return $this->role === self::ROLE_ADMIN;
     }
 
     public function isManager(): bool
     {
-        return in_array($this->role, ['admin', 'manager']);
+        return in_array($this->role, [self::ROLE_ADMIN, self::ROLE_MANAGER], true);
+    }
+
+    public function isGuest(): bool
+    {
+        return $this->role === self::ROLE_GUEST;
+    }
+
+    public function canLogin(): bool
+    {
+        return $this->status === 'active' && ! $this->isGuest();
     }
 
     /**
      * Active members and managers who can be challenged as players (admins excluded).
+     * Guests are intentionally excluded — ranking is not enabled for them.
      */
     public function scopeActivePlayers(Builder $query): Builder
     {
-        return $query->where('status', 'active')->whereIn('role', ['member', 'manager']);
+        return $query->where('status', 'active')->whereIn('role', [self::ROLE_MEMBER, self::ROLE_MANAGER]);
+    }
+
+    /**
+     * Active club members/managers plus guest players eligible for tournament events.
+     */
+    public function scopeTournamentEligible(Builder $query): Builder
+    {
+        return $query->where('status', 'active')
+            ->whereIn('role', [self::ROLE_MEMBER, self::ROLE_MANAGER, self::ROLE_GUEST]);
+    }
+
+    public function scopeGuests(Builder $query): Builder
+    {
+        return $query->where('role', self::ROLE_GUEST);
     }
 
     /**
@@ -77,12 +111,13 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
      */
     public function scopeActiveReferees(Builder $query): Builder
     {
-        return $query->where('status', 'active')->whereIn('role', ['member', 'manager', 'admin']);
+        return $query->where('status', 'active')
+            ->whereIn('role', [self::ROLE_MEMBER, self::ROLE_MANAGER, self::ROLE_ADMIN]);
     }
 
     public function canBeChallenged(): bool
     {
-        return $this->status === 'active' && in_array($this->role, ['member', 'manager'], true);
+        return $this->status === 'active' && in_array($this->role, [self::ROLE_MEMBER, self::ROLE_MANAGER], true);
     }
 
     public function canEnterAdmin(): bool
@@ -108,7 +143,15 @@ class User extends Authenticatable implements CanResetPasswordContract, Filament
             return "{$this->name} (@{$nickname})";
         }
 
-        return $this->name;
+        $name = (string) $this->name;
+
+        if ($this->isGuest()) {
+            $team = trim((string) $this->team);
+
+            return $team !== '' ? "{$name} ({$team})" : $name;
+        }
+
+        return $name;
     }
 
     public function initials(int $length = 1): string

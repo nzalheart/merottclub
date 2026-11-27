@@ -39,6 +39,7 @@ class TournamentEvent extends Model
         'best_of',
         'advanced_best_of',
         'pool_count',
+        'pool_sizes',
         'advance_per_pool',
         'status',
         'sort_order',
@@ -48,11 +49,43 @@ class TournamentEvent extends Model
     {
         return [
             'advanced_best_of' => 'array',
+            'pool_sizes' => 'array',
             'best_of' => 'integer',
             'pool_count' => 'integer',
             'advance_per_pool' => 'integer',
             'sort_order' => 'integer',
         ];
+    }
+
+    /**
+     * Configured seat counts per pool (1-indexed via array order).
+     * Falls back to an even split of participants across pool_count when unset.
+     *
+     * @return list<int>
+     */
+    public function resolvedPoolSizes(?int $playerCount = null): array
+    {
+        $poolCount = max(1, (int) $this->pool_count);
+        $sizes = collect($this->pool_sizes ?? [])
+            ->map(fn ($n) => max(0, (int) $n))
+            ->filter(fn ($n) => $n > 0)
+            ->values()
+            ->all();
+
+        if (count($sizes) === $poolCount) {
+            return array_map('intval', $sizes);
+        }
+
+        $players = $playerCount ?? $this->eventParticipants()->count();
+        $players = max($poolCount, (int) $players);
+        $base = intdiv($players, $poolCount);
+        $extra = $players % $poolCount;
+        $resolved = [];
+        for ($i = 0; $i < $poolCount; $i++) {
+            $resolved[] = $base + ($i < $extra ? 1 : 0);
+        }
+
+        return $resolved;
     }
 
     public function tournament(): BelongsTo

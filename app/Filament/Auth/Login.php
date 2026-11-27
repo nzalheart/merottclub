@@ -30,13 +30,15 @@ class Login extends BaseLogin
 
         $user = Filament::auth()->user();
 
-        if (! $user instanceof User || $user->status !== 'active') {
+        if (! $user instanceof User || ! $user->canLogin()) {
             $status = $user instanceof User ? $user->status : null;
+            $isGuest = $user instanceof User && $user->isGuest();
             Filament::auth()->logout();
 
-            $message = match ($status) {
-                'pending' => 'Your application is waiting for admin approval. You can sign in after it is accepted.',
-                null => __('filament-panels::pages/auth/login.messages.failed'),
+            $message = match (true) {
+                $isGuest => 'Guest players cannot sign in. Ask a tournament manager if you need changes to your entry.',
+                $status === 'pending' => 'Your application is waiting for admin approval. You can sign in after it is accepted.',
+                ! ($user instanceof User) => __('filament-panels::pages/auth/login.messages.failed'),
                 default => 'This account is not active.',
             };
 
