@@ -5,12 +5,16 @@ namespace App\Filament\Resources;
 use App\Filament\Resources\TournamentResource\Pages;
 use App\Models\Tournament;
 use App\Models\User;
+use App\Services\TournamentService;
 use Filament\Forms;
 use Filament\Forms\Form;
+use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Validation\ValidationException;
 
 class TournamentResource extends Resource
 {
@@ -34,9 +38,83 @@ class TournamentResource extends Resource
         return static::managerOnly();
     }
 
+    public static function canDelete(Model $record): bool
+    {
+        $user = auth()->user();
+
+        return $record instanceof Tournament
+            && $user instanceof User
+            && $record->canBeDeletedBy($user);
+    }
+
+    public static function canDeleteAny(): bool
+    {
+        $user = auth()->user();
+
+        return $user instanceof User && $user->isAdmin();
+    }
+
     public static function getEloquentQuery(): Builder
     {
         return parent::getEloquentQuery()->with(['creator', 'events']);
+    }
+
+    /**
+     * Shared type-to-confirm delete action for table + edit page.
+     *
+     * @param  class-string  $actionClass
+     */
+    public static function deleteTournamentAction(string $actionClass = Tables\Actions\Action::class)
+    {
+        return $actionClass::make('deleteTournament')
+            ->label('Delete')
+            ->color('danger')
+            ->icon('heroicon-o-trash')
+            ->visible(function (?Tournament $record = null): bool {
+                if (! $record instanceof Tournament) {
+                    return static::canDeleteAny();
+                }
+
+                return static::canDelete($record);
+            })
+            ->requiresConfirmation()
+            ->modalHeading('Delete tournament?')
+            ->modalDescription(function (?Tournament $record = null): string {
+                if (! $record instanceof Tournament) {
+                    return 'Make sure you are deleting the right tournament. Type delete to confirm.';
+                }
+
+                return $record->deletionWarningSummary();
+            })
+            ->modalSubmitActionLabel('Delete permanently')
+            ->form([
+                Forms\Components\TextInput::make('confirmation')
+                    ->label('Type delete to confirm')
+                    ->helperText('Confirmation is case-insensitive.')
+                    ->required()
+                    ->autocomplete(false),
+            ])
+            ->action(function (Tournament $record, array $data) {
+                if (mb_strtolower(trim((string) ($data['confirmation'] ?? ''))) !== 'delete') {
+                    throw ValidationException::withMessages([
+                        'confirmation' => 'Type delete to confirm you want to permanently remove this tournament.',
+                    ]);
+                }
+
+                $user = auth()->user();
+                abort_unless($user instanceof User, 403);
+
+                $name = $record->name;
+                app(TournamentService::class)->deleteTournament($record, $user);
+
+                Notification::make()
+                    ->title('Tournament deleted')
+                    ->body('“'.$name.'” was permanently deleted.')
+                    ->success()
+                    ->send();
+
+                return redirect()->to(static::getUrl('index'));
+            });
     }
 
     public static function form(Form $form): Form
@@ -156,6 +234,7 @@ class TournamentResource extends Resource
                         ->openUrlInNewTab(),
                     Tables\Actions\EditAction::make()
                         ->label('Edit / managers'),
+                    static::deleteTournamentAction(),
                 ])
                     ->label('Settings')
                     ->icon('heroicon-m-cog-6-tooth')

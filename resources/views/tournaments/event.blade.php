@@ -29,9 +29,11 @@
         poolCount: {{ (int) $event->pool_count }},
         poolSizes: @js($event->resolvedPoolSizes($event->eventParticipants->count() ?: max(2, (int) $event->pool_count * 4))),
         advancePerPool: {{ max(1, (int) $event->advance_per_pool) }},
+        leagueTiebreak: @js($event->leagueTiebreak()),
         editable: {{ $canManage && $event->canCreateFixtures() ? 'true' : 'false' }},
         knockoutOnly: {{ $event->format === \App\Models\TournamentEvent::FORMAT_KNOCKOUT ? 'true' : 'false' }},
         leagueKnockout: {{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? 'true' : 'false' }},
+        hasLeagueStage: {{ $event->hasLeagueStage() ? 'true' : 'false' }},
         members: @js($memberOptions),
         csrfToken: @js(csrf_token()),
         addParticipantUrl: @js(route('tournaments.events.participants.add', [$tournament, $event])),
@@ -70,6 +72,15 @@
                         @endif
                     @endif
                 @endauth
+                @if($event->showsFixtures() && $event->matches->isNotEmpty() && ! $event->fixturesArePublic())
+                    <a href="{{ route('tournaments.events.fixtures.print', [$tournament, $event]) }}"
+                       target="_blank"
+                       rel="noopener"
+                       class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-sm font-semibold border border-theme text-ink inline-flex items-center justify-center gap-1.5 hover:border-secondary">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 9V4h12v5M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v6H6v-6z"></path></svg>
+                        Print fixtures
+                    </a>
+                @endif
                 @if($canManage && $event->canCreateFixtures())
                     @if($event->hasKnockoutStage())
                         <button type="button"
@@ -333,7 +344,10 @@
             </section>
 
             <section class="space-y-3" x-show="fixtureQuery.trim() === ''" x-cloak>
-                <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Point table</h3>
+                <div class="flex flex-wrap items-end justify-between gap-2">
+                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Point table</h3>
+                    <p class="text-[11px] text-muted">Tiebreak: {{ $event->leagueTiebreakLabel() }}</p>
+                </div>
                 <div class="{{ $event->usesPools() ? 'grid gap-4 lg:grid-cols-2' : 'space-y-4' }}">
                     @foreach($standings as $group)
                         <div class="surface-card rounded-2xl overflow-hidden">
@@ -391,32 +405,50 @@
                 </div>
                 @if($event->isCompleteLeague())
                     @php
-                        $allLeagueMatches = $event->matches
+                        $leagueByRound = $event->matches
                             ->where('stage', 'league')
-                            ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->sort_order, $m->id])
-                            ->values();
-                        $allLeagueIds = $allLeagueMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                            ->sortBy(fn ($m) => [(int) $m->round, (int) $m->sort_order, $m->id])
+                            ->groupBy(fn ($m) => (int) $m->round)
+                            ->sortKeys();
+                        $allLeagueIds = $event->matches->where('stage', 'league')->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
                     @endphp
-                    <div class="space-y-2" x-show="anyVisible(@js($allLeagueIds))">
-                        @foreach($allLeagueMatches as $match)
-                            <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
-                                @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                    <div class="space-y-4" x-show="anyVisible(@js($allLeagueIds))">
+                        @foreach($leagueByRound as $round => $roundMatches)
+                            @php
+                                $roundIds = $roundMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                            @endphp
+                            <div class="space-y-2" x-show="anyVisible(@js($roundIds))">
+                                <div class="text-xs font-bold uppercase tracking-wide text-secondary">Round {{ (int) $round }}</div>
+                                @foreach($roundMatches as $match)
+                                    <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
+                                        @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                                    </div>
+                                @endforeach
                             </div>
                         @endforeach
                     </div>
                 @else
                     @foreach($leagueMatches as $pool => $matches)
                         @php
-                            $sortedPoolMatches = $matches
-                                ->sortBy(fn ($m) => [$m->status === 'completed' ? 1 : 0, $m->sort_order, $m->id])
-                                ->values();
-                            $poolMatchIds = $sortedPoolMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                            $poolByRound = $matches
+                                ->sortBy(fn ($m) => [(int) $m->round, (int) $m->sort_order, $m->id])
+                                ->groupBy(fn ($m) => (int) $m->round)
+                                ->sortKeys();
+                            $poolMatchIds = $matches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
                         @endphp
-                        <div class="space-y-2" x-show="anyVisible(@js($poolMatchIds))">
-                            <div class="text-xs font-bold uppercase text-secondary">Pool {{ chr(64 + (int) $pool) }}</div>
-                            @foreach($sortedPoolMatches as $match)
-                                <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
-                                    @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                        <div class="space-y-3" x-show="anyVisible(@js($poolMatchIds))">
+                            <div class="text-xs font-bold uppercase text-secondary">{{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? 'Group' : 'Pool' }} {{ chr(64 + (int) $pool) }}</div>
+                            @foreach($poolByRound as $round => $roundMatches)
+                                @php
+                                    $roundIds = $roundMatches->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                                @endphp
+                                <div class="space-y-2" x-show="anyVisible(@js($roundIds))">
+                                    <div class="text-[11px] font-semibold uppercase tracking-wide text-muted">Round {{ (int) $round }}</div>
+                                    @foreach($roundMatches as $match)
+                                        <div x-show="fixtureVisible({{ (int) $match->id }})" x-cloak>
+                                            @include('tournaments.partials.match-row', compact('tournament', 'event', 'match'))
+                                        </div>
+                                    @endforeach
                                 </div>
                             @endforeach
                         </div>
@@ -764,22 +796,39 @@
                                 <div class="flex flex-wrap items-end gap-2">
                                     <div>
                                         <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1" x-text="leagueKnockout ? 'Groups' : 'Pools'"></label>
-                                        <input type="number" min="1" max="16" x-model.number="poolCount"
+                                        <input type="text"
+                                               inputmode="numeric"
+                                               pattern="[0-9]*"
+                                               maxlength="2"
+                                               x-model="poolCountDraft"
                                                class="w-20 rounded-lg border border-theme px-2.5 py-1.5 text-sm"
-                                               @change="rebuildPoolSizesFromCount()">
+                                               @focus="poolCountDraft = String(poolCount)"
+                                               @keydown.enter.prevent="commitPoolCountDraft()"
+                                               @blur="commitPoolCountDraft()">
                                     </div>
                                     <div>
                                         <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Total players</label>
-                                        <input type="number" min="2" max="256"
+                                        <input type="text"
+                                               inputmode="numeric"
+                                               pattern="[0-9]*"
+                                               maxlength="3"
                                                class="w-24 rounded-lg border border-theme px-2.5 py-1.5 text-sm"
-                                               :value="totalConfiguredPoolPlayers()"
-                                               @change="redistributePoolSizes($event.target.value)">
+                                               x-model="totalPlayersDraft"
+                                               @focus="totalPlayersDraft = String(totalConfiguredPoolPlayers())"
+                                               @keydown.enter.prevent="commitTotalPlayersDraft()"
+                                               @blur="commitTotalPlayersDraft()">
                                     </div>
                                     <div x-show="leagueKnockout" x-cloak>
                                         <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Qualify / group</label>
-                                        <input type="number" min="1" max="8" x-model.number="advancePerPool"
+                                        <input type="text"
+                                               inputmode="numeric"
+                                               pattern="[0-9]*"
+                                               maxlength="1"
+                                               x-model="advancePerPoolDraft"
                                                class="w-24 rounded-lg border border-theme px-2.5 py-1.5 text-sm"
-                                               @change="normalizeAdvancePerPool()">
+                                               @focus="advancePerPoolDraft = String(advancePerPool)"
+                                               @keydown.enter.prevent="commitAdvancePerPoolDraft()"
+                                               @blur="commitAdvancePerPoolDraft()">
                                     </div>
                                     <button type="button"
                                             class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
@@ -816,6 +865,17 @@
                                        x-text="'Configured seats: ' + totalConfiguredPoolPlayers() + ' across ' + poolCount + ' group(s). Uneven sizes are allowed.'"></p>
                                     <p class="text-[11px] text-muted" x-show="leagueKnockout" x-cloak
                                        x-text="advancePerPool + ' qualify from each group → ' + (advancePerPool * poolCount) + ' into knockouts.'"></p>
+                                </div>
+                                <div x-show="hasLeagueStage" x-cloak class="pt-1">
+                                    <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Tiebreak (equal points)</label>
+                                    <select x-model="leagueTiebreak"
+                                            class="w-full rounded-lg border border-theme px-2.5 py-1.5 text-sm bg-white">
+                                        <option value="head_to_head">Head-to-head, then set / point difference</option>
+                                        <option value="set_then_point">Overall set difference, then point difference</option>
+                                    </select>
+                                    <p class="mt-1 text-[11px] text-muted">
+                                        Used when players finish on the same league points{{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? ' (including qualification order)' : '' }}.
+                                    </p>
                                 </div>
                             </div>
 
@@ -1155,13 +1215,18 @@ function tieSheet(config) {
     return {
         players: config.players,
         poolCount: config.poolCount,
+        poolCountDraft: String(config.poolCount || 1),
         poolSizes: Array.isArray(config.poolSizes) && config.poolSizes.length
             ? config.poolSizes.map(n => Math.max(1, parseInt(n, 10) || 1))
             : [],
         advancePerPool: Math.max(1, parseInt(config.advancePerPool, 10) || 2),
+        advancePerPoolDraft: String(Math.max(1, parseInt(config.advancePerPool, 10) || 2)),
+        totalPlayersDraft: '',
+        leagueTiebreak: config.leagueTiebreak === 'head_to_head' ? 'head_to_head' : 'set_then_point',
         editable: !!config.editable,
         knockoutOnly: !!config.knockoutOnly,
         leagueKnockout: !!config.leagueKnockout,
+        hasLeagueStage: !!config.hasLeagueStage,
         members: Array.isArray(config.members) ? config.members : [],
         csrfToken: config.csrfToken || '',
         addParticipantUrl: config.addParticipantUrl || '',
@@ -1314,10 +1379,34 @@ function tieSheet(config) {
             this.poolSizes = sizes;
             this.poolCount = sizes.length;
         },
+        commitPoolCountDraft() {
+            let n = parseInt(String(this.poolCountDraft).replace(/\D/g, ''), 10);
+            if (! Number.isFinite(n) || n < 1) n = 1;
+            if (n > 16) n = 16;
+            this.poolCount = n;
+            this.poolCountDraft = String(n);
+            this.rebuildPoolSizesFromCount();
+        },
+        commitTotalPlayersDraft() {
+            let total = parseInt(String(this.totalPlayersDraft).replace(/\D/g, ''), 10);
+            if (! Number.isFinite(total) || total < 2) {
+                total = this.totalConfiguredPoolPlayers();
+            }
+            this.redistributePoolSizes(total);
+            this.totalPlayersDraft = String(this.totalConfiguredPoolPlayers());
+        },
+        commitAdvancePerPoolDraft() {
+            let n = parseInt(String(this.advancePerPoolDraft).replace(/\D/g, ''), 10);
+            if (! Number.isFinite(n) || n < 1) n = 1;
+            this.advancePerPool = n;
+            this.normalizeAdvancePerPool();
+            this.advancePerPoolDraft = String(this.advancePerPool);
+        },
         rebuildPoolSizesFromCount() {
             let n = Math.max(1, parseInt(this.poolCount, 10) || 1);
             if (n > 16) n = 16;
             this.poolCount = n;
+            this.poolCountDraft = String(n);
             const total = Math.max(n, this.totalConfiguredPoolPlayers() || this.players.length || n * 4);
             this.redistributePoolSizes(total);
         },
@@ -1325,6 +1414,7 @@ function tieSheet(config) {
             let n = Math.max(1, parseInt(this.poolCount, 10) || 1);
             if (n > 16) n = 16;
             this.poolCount = n;
+            this.poolCountDraft = String(n);
             let total = Math.max(n, parseInt(totalPlayers, 10) || n);
             if (total > 256) total = 256;
             const base = Math.floor(total / n);
@@ -1334,6 +1424,7 @@ function tieSheet(config) {
                 sizes.push(base + (i < extra ? 1 : 0));
             }
             this.poolSizes = sizes.map(s => Math.max(1, s));
+            this.totalPlayersDraft = String(this.totalConfiguredPoolPlayers());
             this.players.forEach(p => {
                 const pool = parseInt(p.pool_number, 10) || 0;
                 if (pool > n) p.pool_number = 0;
@@ -1348,11 +1439,23 @@ function tieSheet(config) {
                 n = minGroupSize;
             }
             this.advancePerPool = n;
+            this.advancePerPoolDraft = String(n);
         },
         ensurePoolBuckets() {
+            if (String(this.poolCountDraft).trim() !== '' && String(this.poolCountDraft) !== String(this.poolCount)) {
+                this.commitPoolCountDraft();
+            }
+            if (String(this.totalPlayersDraft).trim() !== '' && String(this.totalPlayersDraft) !== String(this.totalConfiguredPoolPlayers())) {
+                this.commitTotalPlayersDraft();
+            }
+            if (this.leagueKnockout && String(this.advancePerPoolDraft).trim() !== '' && String(this.advancePerPoolDraft) !== String(this.advancePerPool)) {
+                this.commitAdvancePerPoolDraft();
+            }
             this.poolSizes = this.normalizedPoolSizes();
             this.poolCount = this.poolSizes.length;
+            this.poolCountDraft = String(this.poolCount);
             this.normalizeAdvancePerPool();
+            this.totalPlayersDraft = String(this.totalConfiguredPoolPlayers());
             this.players.forEach(p => {
                 const pool = parseInt(p.pool_number, 10) || 0;
                 if (pool > this.poolCount) p.pool_number = 0;
@@ -1883,6 +1986,12 @@ function tieSheet(config) {
             if (this.leagueKnockout) {
                 this.normalizeAdvancePerPool();
                 body.append('advance_per_pool', String(this.advancePerPool));
+            }
+            if (this.hasLeagueStage) {
+                body.append(
+                    'league_tiebreak',
+                    this.leagueTiebreak === 'head_to_head' ? 'head_to_head' : 'set_then_point'
+                );
             }
 
             this.players.forEach((p, i) => {

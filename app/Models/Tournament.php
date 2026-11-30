@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Support\Str;
 
 class Tournament extends Model
@@ -78,6 +79,91 @@ class Tournament extends Model
     public function events(): HasMany
     {
         return $this->hasMany(TournamentEvent::class)->orderBy('sort_order')->orderBy('id');
+    }
+
+    public function matches(): HasManyThrough
+    {
+        return $this->hasManyThrough(TournamentMatch::class, TournamentEvent::class);
+    }
+
+    /**
+     * Club admins only — permanent delete of a tournament and its events/fixtures.
+     */
+    public function canBeDeletedBy(?User $user): bool
+    {
+        return $user !== null && $user->isAdmin();
+    }
+
+    /**
+     * Unique players entered in any event (falls back to tournament joiners).
+     */
+    public function participantCount(): int
+    {
+        $eventPlayers = (int) TournamentEventParticipant::query()
+            ->whereIn('tournament_event_id', $this->events()->select('id'))
+            ->selectRaw('count(distinct user_id) as aggregate')
+            ->value('aggregate');
+
+        if ($eventPlayers > 0) {
+            return $eventPlayers;
+        }
+
+        return $this->participants()->count();
+    }
+
+    /**
+     * @return array{total: int, completed: int, ready: int, pending: int, byes: int}
+     */
+    public function matchStatusCounts(): array
+    {
+        $matches = $this->matches()
+            ->get([
+                'tournament_matches.status',
+                'tournament_matches.is_bye',
+            ]);
+
+        return [
+            'total' => $matches->count(),
+            'completed' => $matches->where('status', TournamentMatch::STATUS_COMPLETED)->count(),
+            'ready' => $matches->where('status', TournamentMatch::STATUS_READY)->where('is_bye', false)->count(),
+            'pending' => $matches->where('status', TournamentMatch::STATUS_PENDING)->where('is_bye', false)->count(),
+            'byes' => $matches->where('is_bye', true)->count(),
+        ];
+    }
+
+    public function matchStatusSummary(): string
+    {
+        $counts = $this->matchStatusCounts();
+
+        if ($counts['total'] === 0) {
+            return 'No matches created yet';
+        }
+
+        $parts = [
+            $counts['completed'].' completed',
+            $counts['ready'].' ready',
+            $counts['pending'].' pending',
+        ];
+
+        if ($counts['byes'] > 0) {
+            $parts[] = $counts['byes'].' byes';
+        }
+
+        return $counts['total'].' matches ('.implode(', ', $parts).')';
+    }
+
+    public function deletionWarningSummary(): string
+    {
+        $participants = $this->participantCount();
+        $participantLabel = $participants === 1 ? '1 participant' : $participants.' participants';
+
+        return sprintf(
+            'Make sure you are deleting the right tournament: “%s”. It has %s. Tournament status: %s. Match status: %s.',
+            $this->name,
+            $participantLabel,
+            $this->statusLabel(),
+            $this->matchStatusSummary()
+        );
     }
 
     public function isPublic(): bool

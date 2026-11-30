@@ -55,6 +55,29 @@ class TournamentService
         throw new AuthorizationException('Only club managers and admins can appoint tournament managers.');
     }
 
+    public function assertCanDelete(Tournament $tournament, User $user): void
+    {
+        if ($tournament->canBeDeletedBy($user)) {
+            return;
+        }
+
+        throw new AuthorizationException('Only club admins can delete tournaments.');
+    }
+
+    /**
+     * Permanently remove a tournament and cascaded events, participants, and matches.
+     */
+    public function deleteTournament(Tournament $tournament, User $actor): void
+    {
+        $this->assertCanDelete($tournament, $actor);
+
+        DB::transaction(function () use ($tournament) {
+            $tournament->managers()->detach();
+            $tournament->participants()->detach();
+            $tournament->delete();
+        });
+    }
+
     public function addTournamentManager(Tournament $tournament, User $actor, User $member): void
     {
         $this->assertCanAppointManagers($tournament, $actor);
@@ -256,6 +279,7 @@ class TournamentService
             'pool_count' => $poolCount,
             'pool_sizes' => $poolSizes,
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? 2)),
+            'league_tiebreak' => $this->normalizeLeagueTiebreak($data['league_tiebreak'] ?? null),
             'status' => TournamentEvent::STATUS_REGISTERING,
             'sort_order' => (int) ($tournament->events()->max('sort_order') ?? 0) + 1,
         ]);
@@ -299,6 +323,9 @@ class TournamentService
             'pool_count' => $poolCount,
             'pool_sizes' => $poolSizes,
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? $event->advance_per_pool ?? 2)),
+            'league_tiebreak' => $this->normalizeLeagueTiebreak(
+                $data['league_tiebreak'] ?? $event->league_tiebreak
+            ),
             'status' => $data['status'] ?? $event->status,
             'sort_order' => (int) ($data['sort_order'] ?? $event->sort_order),
         ]);
@@ -485,6 +512,7 @@ class TournamentService
         ?int $poolCount = null,
         ?array $poolSizes = null,
         ?int $advancePerPool = null,
+        ?string $leagueTiebreak = null,
     ): void {
         $this->assertCanManage($event->tournament, $actor);
         $this->assertEventEditable($event);
@@ -502,6 +530,9 @@ class TournamentService
             $sizes = $updates['pool_sizes'] ?? $event->resolvedPoolSizes();
             $maxAdvance = max(1, min($sizes ?: [8]));
             $updates['advance_per_pool'] = max(1, min(8, min($maxAdvance, $advancePerPool)));
+        }
+        if ($leagueTiebreak !== null && $event->hasLeagueStage()) {
+            $updates['league_tiebreak'] = $this->normalizeLeagueTiebreak($leagueTiebreak);
         }
         if ($updates !== []) {
             $event->update($updates);
@@ -911,29 +942,156 @@ class TournamentService
             $rows = collect($stats)->map(function (array $row) {
                 $row['point_diff'] = $row['points_for'] - $row['points_against'];
                 $row['set_diff'] = $row['sets_for'] - $row['sets_against'];
+                $row['user_id'] = (int) $row['user']->id;
 
                 return $row;
-            })->sort(function ($a, $b) {
-                // League points → set difference → match-point difference.
-                return [
-                    $b['points'],
-                    $b['set_diff'],
-                    $b['point_diff'],
-                    $b['points_for'],
-                    $b['wins'],
-                ] <=> [
-                    $a['points'],
-                    $a['set_diff'],
-                    $a['point_diff'],
-                    $a['points_for'],
-                    $a['wins'],
-                ];
             })->values()->all();
+
+            $rows = $this->sortLeagueStandingRows($rows, $poolMatches, $event->leagueTiebreak());
 
             $result[] = ['pool' => (int) $pool, 'rows' => $rows];
         }
 
         return $result;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @param  \Illuminate\Support\Collection<int, TournamentMatch>  $poolMatches
+     * @return list<array<string, mixed>>
+     */
+    protected function sortLeagueStandingRows(array $rows, $poolMatches, string $tiebreak): array
+    {
+        if (count($rows) < 2) {
+            return $rows;
+        }
+
+        // Stable primary key: league points. Within equal points, apply configured tiebreak.
+        $byPoints = collect($rows)->groupBy('points')->sortKeysDesc();
+        $ordered = [];
+
+        foreach ($byPoints as $pointGroup) {
+            $tied = $pointGroup->values()->all();
+            if (count($tied) === 1 || $tiebreak !== TournamentEvent::TIEBREAK_HEAD_TO_HEAD) {
+                $ordered = array_merge($ordered, $this->sortBySetThenPointDiff($tied));
+                continue;
+            }
+
+            $ordered = array_merge(
+                $ordered,
+                $this->sortTiedPlayersByHeadToHead($tied, $poolMatches)
+            );
+        }
+
+        return $ordered;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    protected function sortBySetThenPointDiff(array $rows): array
+    {
+        return collect($rows)->sort(function ($a, $b) {
+            return [
+                $b['set_diff'],
+                $b['point_diff'],
+                $b['points_for'],
+                $b['wins'],
+                $b['user_id'] ?? 0,
+            ] <=> [
+                $a['set_diff'],
+                $a['point_diff'],
+                $a['points_for'],
+                $a['wins'],
+                $a['user_id'] ?? 0,
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * Mini-table among players tied on league points, using only matches between them.
+     *
+     * @param  list<array<string, mixed>>  $tiedRows
+     * @param  \Illuminate\Support\Collection<int, TournamentMatch>  $poolMatches
+     * @return list<array<string, mixed>>
+     */
+    protected function sortTiedPlayersByHeadToHead(array $tiedRows, $poolMatches): array
+    {
+        $ids = collect($tiedRows)->map(fn ($row) => (int) ($row['user_id'] ?? $row['user']->id))->all();
+        $idSet = array_fill_keys($ids, true);
+
+        $mini = [];
+        foreach ($tiedRows as $row) {
+            $id = (int) ($row['user_id'] ?? $row['user']->id);
+            $mini[$id] = [
+                'row' => $row,
+                'h2h_points' => 0,
+                'h2h_set_diff' => 0,
+                'h2h_point_diff' => 0,
+            ];
+        }
+
+        foreach ($poolMatches as $match) {
+            if ($match->status !== TournamentMatch::STATUS_COMPLETED || $match->is_bye) {
+                continue;
+            }
+            $p1 = (int) $match->player1_id;
+            $p2 = (int) $match->player2_id;
+            if (! isset($idSet[$p1], $idSet[$p2])) {
+                continue;
+            }
+
+            [$s1, $s2] = $match->setWins();
+            $pf = 0;
+            $pa = 0;
+            foreach ($match->scores ?? [] as $set) {
+                $pf += (int) ($set['side1_score'] ?? 0);
+                $pa += (int) ($set['side2_score'] ?? 0);
+            }
+
+            $mini[$p1]['h2h_set_diff'] += $s1 - $s2;
+            $mini[$p2]['h2h_set_diff'] += $s2 - $s1;
+            $mini[$p1]['h2h_point_diff'] += $pf - $pa;
+            $mini[$p2]['h2h_point_diff'] += $pa - $pf;
+
+            if ((int) $match->winner_id === $p1) {
+                $mini[$p1]['h2h_points'] += 2;
+            } elseif ((int) $match->winner_id === $p2) {
+                $mini[$p2]['h2h_points'] += 2;
+            }
+        }
+
+        return collect($mini)->sort(function ($a, $b) {
+            return [
+                $b['h2h_points'],
+                $b['h2h_set_diff'],
+                $b['h2h_point_diff'],
+                $b['row']['set_diff'],
+                $b['row']['point_diff'],
+                $b['row']['points_for'],
+                $b['row']['wins'],
+                $b['row']['user_id'] ?? 0,
+            ] <=> [
+                $a['h2h_points'],
+                $a['h2h_set_diff'],
+                $a['h2h_point_diff'],
+                $a['row']['set_diff'],
+                $a['row']['point_diff'],
+                $a['row']['points_for'],
+                $a['row']['wins'],
+                $a['row']['user_id'] ?? 0,
+            ];
+        })->map(fn ($item) => $item['row'])->values()->all();
+    }
+
+    protected function normalizeLeagueTiebreak(?string $value): string
+    {
+        $value = (string) ($value ?: TournamentEvent::TIEBREAK_SET_THEN_POINT);
+
+        return array_key_exists($value, TournamentEvent::leagueTiebreakOptions())
+            ? $value
+            : TournamentEvent::TIEBREAK_SET_THEN_POINT;
     }
 
     protected function afterMatchCompleted(TournamentMatch $match, mixed $previousWinnerId = null): void
@@ -1165,50 +1323,134 @@ class TournamentService
         $sort = 0;
         $bestOf = $event->bestOfForStage('league');
 
-        // Complete league: one round-robin across all players.
+        // Complete league: one round-robin across all players (circle / Berger order).
         if ($event->isCompleteLeague()) {
-            $ids = $event->eventParticipants()->pluck('user_id')->values();
-            $n = $ids->count();
-            for ($i = 0; $i < $n; $i++) {
-                for ($j = $i + 1; $j < $n; $j++) {
-                    $event->matches()->create([
-                        'stage' => TournamentMatch::STAGE_LEAGUE,
-                        'round' => 1,
-                        'round_label' => 'League',
-                        'pool_number' => 1,
-                        'player1_id' => $ids[$i],
-                        'player2_id' => $ids[$j],
-                        'best_of' => $bestOf,
-                        'status' => TournamentMatch::STATUS_READY,
-                        'sort_order' => $sort++,
-                    ]);
-                }
-            }
+            $ids = $event->eventParticipants()
+                ->orderByRaw('seed is null')
+                ->orderBy('seed')
+                ->orderBy('id')
+                ->pluck('user_id')
+                ->map(fn ($id) => (int) $id)
+                ->values()
+                ->all();
+
+            $this->createLeagueMatchesFromRounds(
+                $event,
+                $this->circleMethodRounds($ids),
+                poolNumber: 1,
+                roundLabelPrefix: null,
+                bestOf: $bestOf,
+                sort: $sort,
+            );
 
             return;
         }
 
-        $byPool = $event->eventParticipants()->get()->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
+        $byPool = $event->eventParticipants()
+            ->orderByRaw('seed is null')
+            ->orderBy('seed')
+            ->orderBy('id')
+            ->get()
+            ->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
 
         foreach ($byPool as $pool => $players) {
-            $ids = $players->pluck('user_id')->values();
-            $n = $ids->count();
-            for ($i = 0; $i < $n; $i++) {
-                for ($j = $i + 1; $j < $n; $j++) {
-                    $event->matches()->create([
-                        'stage' => TournamentMatch::STAGE_LEAGUE,
-                        'round' => 1,
-                        'round_label' => 'Pool '.$this->poolLetter((int) $pool),
-                        'pool_number' => (int) $pool,
-                        'player1_id' => $ids[$i],
-                        'player2_id' => $ids[$j],
-                        'best_of' => $bestOf,
-                        'status' => TournamentMatch::STATUS_READY,
-                        'sort_order' => $sort++,
-                    ]);
-                }
+            $ids = $players->pluck('user_id')->map(fn ($id) => (int) $id)->values()->all();
+            $prefix = 'Pool '.$this->poolLetter((int) $pool);
+
+            $sort = $this->createLeagueMatchesFromRounds(
+                $event,
+                $this->circleMethodRounds($ids),
+                poolNumber: (int) $pool,
+                roundLabelPrefix: $prefix,
+                bestOf: $bestOf,
+                sort: $sort,
+            );
+        }
+    }
+
+    /**
+     * Persist circle-method rounds as league fixtures.
+     *
+     * @param  list<list<array{0: int, 1: int}>>  $rounds
+     */
+    protected function createLeagueMatchesFromRounds(
+        TournamentEvent $event,
+        array $rounds,
+        int $poolNumber,
+        ?string $roundLabelPrefix,
+        int $bestOf,
+        int $sort,
+    ): int {
+        foreach ($rounds as $roundIndex => $pairs) {
+            $round = $roundIndex + 1;
+            $label = $roundLabelPrefix
+                ? $roundLabelPrefix.' · Round '.$round
+                : 'Round '.$round;
+
+            foreach ($pairs as $pair) {
+                $event->matches()->create([
+                    'stage' => TournamentMatch::STAGE_LEAGUE,
+                    'round' => $round,
+                    'round_label' => $label,
+                    'pool_number' => $poolNumber,
+                    'player1_id' => $pair[0],
+                    'player2_id' => $pair[1],
+                    'best_of' => $bestOf,
+                    'status' => TournamentMatch::STATUS_READY,
+                    'sort_order' => $sort++,
+                ]);
             }
         }
+
+        return $sort;
+    }
+
+    /**
+     * Circle method (Berger table) round-robin schedule.
+     * Player order is treated as seats 1..n (first seat stays fixed; others rotate).
+     * Odd counts get a bye each round (no fixture created for the bye).
+     *
+     * @param  list<int>  $playerIds
+     * @return list<list<array{0: int, 1: int}>>
+     */
+    protected function circleMethodRounds(array $playerIds): array
+    {
+        $playerIds = array_values(array_map('intval', $playerIds));
+        $n = count($playerIds);
+
+        if ($n < 2) {
+            return [];
+        }
+
+        $slots = $playerIds;
+        if ($n % 2 === 1) {
+            $slots[] = 0; // bye marker
+            $n++;
+        }
+
+        $rounds = $n - 1;
+        $half = intdiv($n, 2);
+        $schedule = [];
+
+        for ($r = 0; $r < $rounds; $r++) {
+            $pairs = [];
+            for ($i = 0; $i < $half; $i++) {
+                $a = $slots[$i];
+                $b = $slots[$n - 1 - $i];
+                if ($a === 0 || $b === 0) {
+                    continue;
+                }
+                // Keep lower seat number as side 1 when it helps readability for the fixed seat.
+                $pairs[] = [$a, $b];
+            }
+            $schedule[] = $pairs;
+
+            // Keep index 0 fixed; rotate the rest: last → position 1.
+            $last = array_pop($slots);
+            array_splice($slots, 1, 0, [$last]);
+        }
+
+        return $schedule;
     }
 
     protected function ensureKnockoutSlots(TournamentEvent $event): void

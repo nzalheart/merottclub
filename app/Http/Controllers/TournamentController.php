@@ -57,6 +57,7 @@ class TournamentController extends Controller
         $user = $request->user();
         $isCreator = $tournament->isCreator($user);
         $canManage = $user instanceof User && $tournament->canBeManagedBy($user);
+        $canDelete = $user instanceof User && $tournament->canBeDeletedBy($user);
         $isParticipant = $tournament->hasParticipant($user);
         $appliedEventIds = $user
             ? $tournament->events
@@ -64,14 +65,41 @@ class TournamentController extends Controller
                 ->pluck('id')
                 ->all()
             : [];
+        $deleteParticipantCount = $canDelete ? $tournament->participantCount() : 0;
+        $deleteMatchStatus = $canDelete ? $tournament->matchStatusSummary() : null;
 
         return view('tournaments.show', compact(
             'tournament',
             'isCreator',
             'canManage',
+            'canDelete',
             'isParticipant',
             'appliedEventIds',
+            'deleteParticipantCount',
+            'deleteMatchStatus',
         ));
+    }
+
+    public function destroy(Request $request, Tournament $tournament): RedirectResponse
+    {
+        $data = $request->validate([
+            'confirmation' => ['required', 'string'],
+        ]);
+
+        if (mb_strtolower(trim($data['confirmation'])) !== 'delete') {
+            return back()->withErrors([
+                'confirmation' => 'Type delete to confirm you want to permanently remove this tournament.',
+            ]);
+        }
+
+        return $this->attempt(function () use ($request, $tournament) {
+            $name = $tournament->name;
+            $this->tournaments->deleteTournament($tournament, $request->user());
+
+            return redirect()
+                ->route('tournaments.index')
+                ->with('status', 'Tournament “'.$name.'” was permanently deleted.');
+        });
     }
 
     public function join(Request $request, Tournament $tournament): RedirectResponse

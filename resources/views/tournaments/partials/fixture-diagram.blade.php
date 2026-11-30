@@ -553,17 +553,27 @@
                             title="Fit to screen">
                         Fit
                     </button>
-                    <button type="button"
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle"
-                            @click="close()">
-                        Close
-                    </button>
+                    @if($event->matches->isNotEmpty())
+                        <a href="{{ route('tournaments.events.fixtures.print', [$tournament, $event]) }}"
+                           target="_blank"
+                           rel="noopener"
+                           class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border pill-idle inline-flex items-center gap-1"
+                           title="Print fixtures map">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 9V4h12v5M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v6H6v-6z"></path></svg>
+                            Print
+                        </a>
+                    @endif
                     <button type="button"
                             class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border pill-idle inline-flex items-center gap-1"
                             @click="refreshFixtures()"
                             title="Refresh fixtures">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h5M20 20v-5h-5M5 9a7 7 0 0111.9-3.9L20 9M4 15l3.1 3.9A7 7 0 0019 15"></path></svg>
                         Refresh
+                    </button>
+                    <button type="button"
+                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle"
+                            @click="close()">
+                        Close
                     </button>
                 </div>
             </div>

@@ -109,11 +109,13 @@ class TournamentManagerScoringTest extends TestCase
         $service->addEventParticipants($event, $manager, $players->pluck('id')->all());
         $service->startEvent($event->fresh(), $manager);
 
-        // 4 players => C(4,2) = 6 matches (full round-robin, not per-pool)
-        $this->assertSame(6, $event->fresh()->matches()->count());
-        $this->assertTrue($event->fresh()->matches->every(fn ($m) => $m->round_label === 'League'));
+        // 4 players => C(4,2) = 6 matches across 3 circle-method rounds
+        $matches = $event->fresh()->matches()->orderBy('sort_order')->get();
+        $this->assertSame(6, $matches->count());
+        $this->assertSame([1, 1, 2, 2, 3, 3], $matches->pluck('round')->all());
+        $this->assertTrue($matches->every(fn ($m) => str_starts_with((string) $m->round_label, 'Round ')));
 
-        $first = $event->fresh()->matches()->first();
+        $first = $matches->first();
         $service->saveMatchScores($first, $manager, [
             ['side1_score' => 11, 'side2_score' => 3],
             ['side1_score' => 11, 'side2_score' => 4],
@@ -182,6 +184,76 @@ class TournamentManagerScoringTest extends TestCase
         $this->assertSame($c->id, $rows[2]['user']->id);
         $this->assertSame($d->id, $rows[3]['user']->id);
         $this->assertGreaterThan($rows[3]['set_diff'], $rows[2]['set_diff']);
+    }
+
+    public function test_standings_use_head_to_head_when_configured(): void
+    {
+        $manager = User::factory()->manager()->create();
+        [$a, $b, $c, $d] = User::factory()->member()->count(4)->create();
+        $service = app(TournamentService::class);
+
+        $tournament = $service->createTournament($manager, [
+            'name' => 'H2H League',
+            'visibility' => Tournament::VISIBILITY_PUBLIC,
+        ]);
+        $event = $service->createEvent($tournament, $manager, [
+            'name' => 'League',
+            'format' => TournamentEvent::FORMAT_LEAGUE,
+            'best_of_mode' => TournamentEvent::BEST_OF_FIXED,
+            'best_of' => 3,
+            'league_tiebreak' => TournamentEvent::TIEBREAK_HEAD_TO_HEAD,
+        ]);
+        $service->addEventParticipants($event, $manager, [$a->id, $b->id, $c->id, $d->id]);
+        $service->startEvent($event->fresh(), $manager);
+
+        $score = function (int $winnerId, int $loserId, array $sets) use ($event, $service, $manager) {
+            $match = $event->fresh()->matches()
+                ->where(function ($q) use ($winnerId, $loserId) {
+                    $q->where(fn ($q2) => $q2->where('player1_id', $winnerId)->where('player2_id', $loserId))
+                        ->orWhere(fn ($q2) => $q2->where('player1_id', $loserId)->where('player2_id', $winnerId));
+                })
+                ->firstOrFail();
+
+            $payload = $match->player1_id === $winnerId
+                ? $sets
+                : array_map(fn ($set) => [
+                    'side1_score' => $set['side2_score'],
+                    'side2_score' => $set['side1_score'],
+                ], $sets);
+
+            $service->saveMatchScores($match, $manager, $payload);
+        };
+
+        // B beats A head-to-head (narrow), but A racks up a stronger overall set difference vs C/D.
+        $score($b->id, $a->id, [
+            ['side1_score' => 11, 'side2_score' => 9],
+            ['side1_score' => 9, 'side2_score' => 11],
+            ['side1_score' => 11, 'side2_score' => 9],
+        ]);
+        $score($a->id, $c->id, [['side1_score' => 11, 'side2_score' => 0], ['side1_score' => 11, 'side2_score' => 0]]);
+        $score($a->id, $d->id, [['side1_score' => 11, 'side2_score' => 0], ['side1_score' => 11, 'side2_score' => 0]]);
+        $score($b->id, $c->id, [
+            ['side1_score' => 11, 'side2_score' => 9],
+            ['side1_score' => 8, 'side2_score' => 11],
+            ['side1_score' => 11, 'side2_score' => 9],
+        ]);
+        $score($d->id, $b->id, [['side1_score' => 11, 'side2_score' => 7], ['side1_score' => 11, 'side2_score' => 6]]);
+        $score($c->id, $d->id, [['side1_score' => 11, 'side2_score' => 8], ['side1_score' => 11, 'side2_score' => 9]]);
+
+        $rows = $service->standings($event->fresh())[0]['rows'];
+        $this->assertSame(4, $rows[0]['points']);
+        $this->assertSame(4, $rows[1]['points']);
+        // H2H: B beat A, so B ranks above A despite A's better overall set diff.
+        $this->assertSame($b->id, $rows[0]['user']->id);
+        $this->assertSame($a->id, $rows[1]['user']->id);
+        // PHPUnit: assertGreaterThan($expected, $actual) ⇒ $actual > $expected
+        $this->assertGreaterThan($rows[0]['set_diff'], $rows[1]['set_diff']);
+
+        // Flip to overall set/point tiebreak → A rises above B.
+        $event->update(['league_tiebreak' => TournamentEvent::TIEBREAK_SET_THEN_POINT]);
+        $rows = $service->standings($event->fresh())[0]['rows'];
+        $this->assertSame($a->id, $rows[0]['user']->id);
+        $this->assertSame($b->id, $rows[1]['user']->id);
     }
 
     public function test_scores_can_be_saved_on_later_round_while_earlier_round_incomplete(): void
@@ -262,5 +334,68 @@ class TournamentManagerScoringTest extends TestCase
 
         $this->expectException(AuthorizationException::class);
         $service->addTournamentManager($tournament, $member, $other);
+    }
+
+    public function test_circle_method_matches_berger_table_for_ten_players(): void
+    {
+        $service = app(TournamentService::class);
+        $method = new \ReflectionMethod(TournamentService::class, 'circleMethodRounds');
+        $method->setAccessible(true);
+
+        $rounds = $method->invoke($service, range(1, 10));
+
+        $this->assertSame([
+            [[1, 10], [2, 9], [3, 8], [4, 7], [5, 6]],
+            [[1, 9], [10, 8], [2, 7], [3, 6], [4, 5]],
+            [[1, 8], [9, 7], [10, 6], [2, 5], [3, 4]],
+            [[1, 7], [8, 6], [9, 5], [10, 4], [2, 3]],
+            [[1, 6], [7, 5], [8, 4], [9, 3], [10, 2]],
+            [[1, 5], [6, 4], [7, 3], [8, 2], [9, 10]],
+            [[1, 4], [5, 3], [6, 2], [7, 10], [8, 9]],
+            [[1, 3], [4, 2], [5, 10], [6, 9], [7, 8]],
+            [[1, 2], [3, 10], [4, 9], [5, 8], [6, 7]],
+        ], $rounds);
+    }
+
+    public function test_league_group_fixtures_use_circle_method_rounds(): void
+    {
+        $manager = User::factory()->manager()->create();
+        $players = User::factory()->member()->count(4)->create();
+        $service = app(TournamentService::class);
+
+        $tournament = $service->createTournament($manager, [
+            'name' => 'Groups Open',
+            'visibility' => Tournament::VISIBILITY_PUBLIC,
+        ]);
+        $event = $service->createEvent($tournament, $manager, [
+            'name' => 'League KO',
+            'format' => TournamentEvent::FORMAT_LEAGUE_KNOCKOUT,
+            'best_of_mode' => TournamentEvent::BEST_OF_FIXED,
+            'best_of' => 3,
+            'pool_count' => 1,
+            'advance_per_pool' => 2,
+        ]);
+
+        $service->addEventParticipants($event, $manager, $players->pluck('id')->all());
+        $orderedIds = $event->fresh()->eventParticipants()->orderBy('id')->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+        $service->saveTieSheet($event, $manager, collect($orderedIds)->map(fn ($id) => [
+            'user_id' => $id,
+            'pool_number' => 1,
+        ])->all(), 1, [4], 2);
+        $event->update(['status' => TournamentEvent::STATUS_WAITING_FOR_FIXTURES]);
+        $service->startEvent($event->fresh(), $manager);
+
+        $league = $event->fresh()->matches()
+            ->where('stage', TournamentMatch::STAGE_LEAGUE)
+            ->orderBy('sort_order')
+            ->get();
+
+        // 4 players → 3 rounds × 2 matches; R1 = 1-4, 2-3
+        $this->assertSame(6, $league->count());
+        $this->assertSame(1, (int) $league[0]->round);
+        $this->assertSame([$orderedIds[0], $orderedIds[3]], [(int) $league[0]->player1_id, (int) $league[0]->player2_id]);
+        $this->assertSame([$orderedIds[1], $orderedIds[2]], [(int) $league[1]->player1_id, (int) $league[1]->player2_id]);
+        $this->assertSame('Pool A · Round 1', $league[0]->round_label);
+        $this->assertSame('Pool A · Round 3', $league->last()->round_label);
     }
 }

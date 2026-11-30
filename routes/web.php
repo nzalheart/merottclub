@@ -34,6 +34,7 @@ Route::middleware('auth')->group(function () {
 
     Route::post('/tournaments/{tournament}/join', [TournamentController::class, 'join'])->name('tournaments.join');
     Route::post('/tournaments/{tournament}/leave', [TournamentController::class, 'leave'])->name('tournaments.leave');
+    Route::delete('/tournaments/{tournament}', [TournamentController::class, 'destroy'])->name('tournaments.destroy');
     Route::post('/tournaments/{tournament}/participants', [TournamentController::class, 'addParticipant'])->name('tournaments.participants.add');
     Route::delete('/tournaments/{tournament}/participants/{user}', [TournamentController::class, 'removeParticipant'])->name('tournaments.participants.remove');
     Route::post('/tournaments/{tournament}/guests', [GuestTournamentApplicationController::class, 'storeForManager'])
@@ -56,6 +57,7 @@ Route::post('/tournaments/{tournament}/guest-apply', [GuestTournamentApplication
     ->middleware('throttle:8,1')
     ->name('tournaments.guests.apply');
 Route::get('/tournaments/{tournament}/events/{event}', [TournamentEventController::class, 'show'])->name('tournaments.events.show');
+Route::get('/tournaments/{tournament}/events/{event}/fixtures/print', [TournamentEventController::class, 'printFixtures'])->name('tournaments.events.fixtures.print');
 Route::get('/tournaments/{tournament}/events/{event}/matches/{match}', [TournamentMatchController::class, 'show'])->name('tournaments.matches.show');
 Route::get('/matches', [PublicRankingController::class, 'matches'])->name('matches');
 Route::get('/player/{user}', [PublicRankingController::class, 'playerProfile'])->name('player.profile');

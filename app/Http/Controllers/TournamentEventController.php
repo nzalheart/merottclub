@@ -29,6 +29,7 @@ class TournamentEventController extends Controller
             'advanced_final' => ['nullable', 'in:3,5,7'],
             'pool_count' => ['nullable', 'integer', 'min:1', 'max:16'],
             'advance_per_pool' => ['nullable', 'integer', 'min:1', 'max:8'],
+            'league_tiebreak' => ['nullable', 'in:head_to_head,set_then_point'],
         ]);
 
         if ($data['best_of_mode'] === 'fixed' && empty($data['best_of'])) {
@@ -97,7 +98,9 @@ class TournamentEventController extends Controller
                 $match->player1?->publicName(),
                 $match->player2?->publicName(),
                 $match->round_label,
+                $match->round ? 'round '.$match->round : null,
                 $match->pool_number ? 'Pool '.chr(64 + (int) $match->pool_number) : null,
+                $match->pool_number ? 'Group '.chr(64 + (int) $match->pool_number) : null,
                 $match->stage,
                 $match->status,
             ])));
@@ -197,6 +200,7 @@ class TournamentEventController extends Controller
             'pool_sizes' => ['nullable', 'array', 'max:16'],
             'pool_sizes.*' => ['integer', 'min:1', 'max:64'],
             'advance_per_pool' => ['nullable', 'integer', 'min:1', 'max:8'],
+            'league_tiebreak' => ['nullable', 'in:head_to_head,set_then_point'],
             'assignments' => ['required', 'array'],
             'assignments.*.user_id' => ['required', 'integer'],
             'assignments.*.pool_number' => ['nullable', 'integer', 'min:0'],
@@ -211,6 +215,7 @@ class TournamentEventController extends Controller
                 $data['pool_count'] ?? null,
                 $data['pool_sizes'] ?? null,
                 isset($data['advance_per_pool']) ? (int) $data['advance_per_pool'] : null,
+                $data['league_tiebreak'] ?? null,
             );
 
             return redirect()
@@ -256,6 +261,32 @@ class TournamentEventController extends Controller
                 ->route('tournaments.events.show', [$event->tournament, $event])
                 ->with('status', 'Fixtures created.');
         });
+    }
+
+    public function printFixtures(Request $request, Tournament $tournament, TournamentEvent $event): View
+    {
+        $this->assertEventBelongs($tournament, $event);
+
+        try {
+            $this->tournaments->assertCanView($tournament, $request->user());
+        } catch (AuthorizationException $e) {
+            abort(404);
+        }
+
+        $event->load([
+            'eventParticipants.user',
+            'matches.player1',
+            'matches.player2',
+            'matches.winner',
+        ]);
+
+        if (! $event->showsFixtures() || $event->matches->isEmpty()) {
+            abort(404);
+        }
+
+        $standings = $event->hasLeagueStage() ? $this->tournaments->standings($event) : [];
+
+        return view('tournaments.fixtures-print', compact('tournament', 'event', 'standings'));
     }
 
     protected function assertEventBelongs(Tournament $tournament, TournamentEvent $event): void

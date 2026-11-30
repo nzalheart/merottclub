@@ -4,7 +4,7 @@
 
 @section('content')
 @php
-    $eventFormHadErrors = $errors->hasAny(['name', 'format', 'best_of', 'best_of_mode', 'pool_count', 'advance_per_pool'])
+    $eventFormHadErrors = $errors->hasAny(['name', 'format', 'best_of', 'best_of_mode', 'pool_count', 'advance_per_pool', 'league_tiebreak'])
         && old('format') !== null;
     $guestFormHadErrors = old('email') !== null
         && $errors->hasAny(['name', 'email', 'phone', 'gender', 'date_of_birth', 'team', 'address', 'event_ids', 'event_ids.*', 'tournament']);
@@ -19,7 +19,9 @@
     shareCopied: false,
     eventModalOpen: {{ $eventFormHadErrors ? 'true' : 'false' }},
     guestModalOpen: {{ $guestFormHadErrors ? 'true' : 'false' }},
-}" @keydown.escape.window="eventModalOpen = false; guestModalOpen = false">
+    deleteModalOpen: {{ $errors->has('confirmation') ? 'true' : 'false' }},
+    deleteConfirm: '',
+}" @keydown.escape.window="eventModalOpen = false; guestModalOpen = false; deleteModalOpen = false">
     <div>
         <a href="{{ route('tournaments.index') }}" class="text-xs font-semibold text-secondary hover:underline">← Tournaments</a>
         <div class="mt-2 flex flex-wrap items-start justify-between gap-3">
@@ -52,6 +54,13 @@
                                 <button class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-primary text-primary">Leave tournament</button>
                             </form>
                         @endif
+                    @endif
+                    @if(! empty($canDelete))
+                        <button type="button"
+                                class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-primary text-primary"
+                                @click="deleteConfirm = ''; deleteModalOpen = true">
+                            Delete tournament
+                        </button>
                     @endif
                 @endauth
             </div>
@@ -201,6 +210,13 @@
                     <template x-if="format !== 'league_knockout'">
                         <input type="hidden" name="pool_count" value="1">
                     </template>
+                    <div x-show="format === 'league' || format === 'league_knockout'" x-cloak>
+                        <label class="block text-xs font-semibold text-muted mb-1">Tiebreak (equal points)</label>
+                        <select name="league_tiebreak" class="w-full rounded-xl border border-theme px-3 py-2 text-sm">
+                            <option value="head_to_head" @selected(old('league_tiebreak', 'set_then_point') === 'head_to_head')">Head-to-head, then set / point difference</option>
+                            <option value="set_then_point" @selected(old('league_tiebreak', 'set_then_point') === 'set_then_point')">Overall set difference, then point difference</option>
+                        </select>
+                    </div>
                     <p class="text-[11px] text-muted -mt-1" x-show="format === 'league'" x-cloak>Complete league is everyone vs everyone — no pools.</p>
                     <p class="text-[11px] text-muted -mt-1" x-show="format === 'knockout'" x-cloak>Optional seeding pools can be set later in the fixture editor to spread similar-caliber players.</p>
                     <div>
@@ -260,6 +276,70 @@
                         </button>
                         <button type="submit" class="px-3 py-2 rounded-xl text-xs font-semibold bg-primary text-white shadow-primary">
                             Create event
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    @endif
+
+    @if(! empty($canDelete))
+        <div x-show="deleteModalOpen"
+             x-cloak
+             class="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-0 sm:p-4"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="delete-tournament-title">
+            <div class="absolute inset-0 bg-slate-900/40" @click="deleteModalOpen = false"></div>
+            <div class="relative w-full sm:max-w-lg max-h-[92vh] overflow-y-auto surface-card rounded-t-2xl sm:rounded-2xl p-4 sm:p-5 space-y-3 shadow-xl"
+                 @click.stop>
+                <div class="flex items-start justify-between gap-3">
+                    <h4 id="delete-tournament-title" class="font-heading font-semibold text-ink">Delete tournament?</h4>
+                    <button type="button"
+                            class="px-2 py-1 rounded-lg text-xs font-semibold text-muted hover:bg-surface"
+                            @click="deleteModalOpen = false"
+                            aria-label="Close">
+                        ✕
+                    </button>
+                </div>
+                <div class="rounded-xl border border-primary/30 bg-primary-soft/40 px-3 py-3 space-y-2 text-sm text-ink">
+                    <p>
+                        Make sure you are deleting the right tournament:
+                        <span class="font-semibold">{{ $tournament->name }}</span>.
+                    </p>
+                    <p class="text-muted">
+                        {{ $deleteParticipantCount === 1 ? '1 participant' : $deleteParticipantCount.' participants' }}.
+                        Tournament status: {{ $tournament->statusLabel() }}.
+                        Match status: {{ $deleteMatchStatus }}.
+                    </p>
+                    <p class="text-xs text-primary font-semibold">This permanently removes all events, fixtures, and scores. It cannot be undone.</p>
+                </div>
+                <form method="POST" action="{{ route('tournaments.destroy', $tournament) }}" class="space-y-3">
+                    @csrf
+                    @method('DELETE')
+                    <div>
+                        <label class="block text-xs font-semibold text-muted mb-1">Type <span class="font-mono text-ink">delete</span> to confirm</label>
+                        <input type="text"
+                               name="confirmation"
+                               x-model="deleteConfirm"
+                               autocomplete="off"
+                               autocapitalize="off"
+                               spellcheck="false"
+                               class="w-full rounded-xl border border-theme px-3 py-2 text-sm"
+                               placeholder="delete"
+                               required>
+                        @error('confirmation')<p class="text-xs text-primary mt-1">{{ $message }}</p>@enderror
+                    </div>
+                    <div class="flex flex-wrap justify-end gap-2 pt-1">
+                        <button type="button"
+                                class="px-3 py-2 rounded-xl text-xs font-semibold border pill-idle"
+                                @click="deleteModalOpen = false">
+                            Cancel
+                        </button>
+                        <button type="submit"
+                                class="px-3 py-2 rounded-xl text-xs font-semibold bg-primary text-white shadow-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                                :disabled="deleteConfirm.trim().toLowerCase() !== 'delete'">
+                            Delete permanently
                         </button>
                     </div>
                 </form>
