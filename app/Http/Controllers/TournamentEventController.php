@@ -196,6 +196,7 @@ class TournamentEventController extends Controller
             'pool_count' => ['nullable', 'integer', 'min:1', 'max:16'],
             'pool_sizes' => ['nullable', 'array', 'max:16'],
             'pool_sizes.*' => ['integer', 'min:1', 'max:64'],
+            'advance_per_pool' => ['nullable', 'integer', 'min:1', 'max:8'],
             'assignments' => ['required', 'array'],
             'assignments.*.user_id' => ['required', 'integer'],
             'assignments.*.pool_number' => ['nullable', 'integer', 'min:0'],
@@ -209,6 +210,7 @@ class TournamentEventController extends Controller
                 $data['assignments'],
                 $data['pool_count'] ?? null,
                 $data['pool_sizes'] ?? null,
+                isset($data['advance_per_pool']) ? (int) $data['advance_per_pool'] : null,
             );
 
             return redirect()

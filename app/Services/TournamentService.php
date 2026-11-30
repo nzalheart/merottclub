@@ -484,6 +484,7 @@ class TournamentService
         array $assignments,
         ?int $poolCount = null,
         ?array $poolSizes = null,
+        ?int $advancePerPool = null,
     ): void {
         $this->assertCanManage($event->tournament, $actor);
         $this->assertEventEditable($event);
@@ -496,6 +497,11 @@ class TournamentService
             $count = (int) ($updates['pool_count'] ?? $event->pool_count ?? 1);
             $updates['pool_sizes'] = $this->normalizePoolSizes($poolSizes, $count);
             $updates['pool_count'] = count($updates['pool_sizes']);
+        }
+        if ($advancePerPool !== null && $event->format === TournamentEvent::FORMAT_LEAGUE_KNOCKOUT) {
+            $sizes = $updates['pool_sizes'] ?? $event->resolvedPoolSizes();
+            $maxAdvance = max(1, min($sizes ?: [8]));
+            $updates['advance_per_pool'] = max(1, min(8, min($maxAdvance, $advancePerPool)));
         }
         if ($updates !== []) {
             $event->update($updates);

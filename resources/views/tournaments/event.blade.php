@@ -28,6 +28,7 @@
         players: @js($participantsJson),
         poolCount: {{ (int) $event->pool_count }},
         poolSizes: @js($event->resolvedPoolSizes($event->eventParticipants->count() ?: max(2, (int) $event->pool_count * 4))),
+        advancePerPool: {{ max(1, (int) $event->advance_per_pool) }},
         editable: {{ $canManage && $event->canCreateFixtures() ? 'true' : 'false' }},
         knockoutOnly: {{ $event->format === \App\Models\TournamentEvent::FORMAT_KNOCKOUT ? 'true' : 'false' }},
         leagueKnockout: {{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? 'true' : 'false' }},
@@ -758,7 +759,7 @@
                             <div class="rounded-xl border border-theme bg-white p-3 space-y-2">
                                 <p class="text-[11px] text-muted"
                                    x-text="leagueKnockout
-                                     ? 'Configure groups and seats for the league stage. Groups can be uneven (e.g. 5 and 3). Empty seats are league table slots.'
+                                     ? 'Configure groups, seats, and how many from each group qualify to knockouts. Groups can be uneven (e.g. 5 and 3).'
                                      : 'Create pools, then place similar-strength players into different pools before generating knockout slots.'"></p>
                                 <div class="flex flex-wrap items-end gap-2">
                                     <div>
@@ -773,6 +774,12 @@
                                                class="w-24 rounded-lg border border-theme px-2.5 py-1.5 text-sm"
                                                :value="totalConfiguredPoolPlayers()"
                                                @change="redistributePoolSizes($event.target.value)">
+                                    </div>
+                                    <div x-show="leagueKnockout" x-cloak>
+                                        <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Qualify / group</label>
+                                        <input type="number" min="1" max="8" x-model.number="advancePerPool"
+                                               class="w-24 rounded-lg border border-theme px-2.5 py-1.5 text-sm"
+                                               @change="normalizeAdvancePerPool()">
                                     </div>
                                     <button type="button"
                                             class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border pill-idle"
@@ -807,6 +814,8 @@
                                     </div>
                                     <p class="text-[11px] text-muted"
                                        x-text="'Configured seats: ' + totalConfiguredPoolPlayers() + ' across ' + poolCount + ' group(s). Uneven sizes are allowed.'"></p>
+                                    <p class="text-[11px] text-muted" x-show="leagueKnockout" x-cloak
+                                       x-text="advancePerPool + ' qualify from each group → ' + (advancePerPool * poolCount) + ' into knockouts.'"></p>
                                 </div>
                             </div>
 
@@ -902,7 +911,7 @@
                                     </p>
                                 </div>
                                 <div class="text-[11px] text-muted"
-                                     x-text="totalConfiguredPoolPlayers() + ' seats · ' + poolCount + ' groups · ' + unpooledPlayers().length + ' unpooled'"></div>
+                                     x-text="totalConfiguredPoolPlayers() + ' seats · ' + poolCount + ' groups · ' + advancePerPool + ' qualify each · ' + (advancePerPool * poolCount) + ' to KO · ' + unpooledPlayers().length + ' unpooled'"></div>
                             </div>
 
                             <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -1149,6 +1158,7 @@ function tieSheet(config) {
         poolSizes: Array.isArray(config.poolSizes) && config.poolSizes.length
             ? config.poolSizes.map(n => Math.max(1, parseInt(n, 10) || 1))
             : [],
+        advancePerPool: Math.max(1, parseInt(config.advancePerPool, 10) || 2),
         editable: !!config.editable,
         knockoutOnly: !!config.knockoutOnly,
         leagueKnockout: !!config.leagueKnockout,
@@ -1329,9 +1339,20 @@ function tieSheet(config) {
                 if (pool > n) p.pool_number = 0;
             });
         },
+        normalizeAdvancePerPool() {
+            let n = parseInt(this.advancePerPool, 10) || 1;
+            if (n < 1) n = 1;
+            if (n > 8) n = 8;
+            const minGroupSize = Math.min(...this.normalizedPoolSizes());
+            if (minGroupSize > 0 && n > minGroupSize) {
+                n = minGroupSize;
+            }
+            this.advancePerPool = n;
+        },
         ensurePoolBuckets() {
             this.poolSizes = this.normalizedPoolSizes();
             this.poolCount = this.poolSizes.length;
+            this.normalizeAdvancePerPool();
             this.players.forEach(p => {
                 const pool = parseInt(p.pool_number, 10) || 0;
                 if (pool > this.poolCount) p.pool_number = 0;
@@ -1859,6 +1880,10 @@ function tieSheet(config) {
             this.normalizedPoolSizes().forEach((size, i) => {
                 body.append(`pool_sizes[${i}]`, String(size));
             });
+            if (this.leagueKnockout) {
+                this.normalizeAdvancePerPool();
+                body.append('advance_per_pool', String(this.advancePerPool));
+            }
 
             this.players.forEach((p, i) => {
                 body.append(`assignments[${i}][user_id]`, String(p.user_id));
