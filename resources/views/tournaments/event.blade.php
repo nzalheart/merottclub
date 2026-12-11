@@ -137,6 +137,57 @@
         </div>
     @endif
 
+    @if($canManage)
+        {{-- Shared by the "remove" buttons in the table and the pending list. --}}
+        <form id="remove-participant-form" method="POST" action="" style="display:none">
+            @csrf
+            @method('DELETE')
+        </form>
+    @endif
+
+    @if($canManage && $pendingParticipants->isNotEmpty())
+        <div class="rounded-2xl border border-secondary/40 bg-secondary-soft/40 px-4 py-4 space-y-3">
+            <div>
+                <div class="font-heading font-semibold text-ink">Pending guests ({{ $pendingParticipants->count() }})</div>
+                <p class="text-sm text-muted">
+                    Added after fixtures were created. They are not in the table or schedule
+                    @if($canEditLateEntries)
+                        until you add them. Adding a guest creates their matches against everyone in their group; existing matches and scores are not changed.
+                    @else
+                        and cannot be added because the fixtures are final.
+                    @endif
+                </p>
+            </div>
+            <ul class="divide-y divide-theme rounded-xl border border-theme bg-white">
+                @foreach($pendingParticipants as $pending)
+                    <li class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                        <div class="text-sm">
+                            <span class="font-semibold text-ink">{{ $pending->user?->publicName() ?? 'Player' }}</span>
+                            @if($pending->user?->team)
+                                <span class="text-xs text-muted">· {{ $pending->user->team }}</span>
+                            @endif
+                        </div>
+                        <div class="flex items-center gap-2">
+                            @if($canEditLateEntries)
+                                <form method="POST" action="{{ route('tournaments.events.participants.approve', [$tournament, $event, $pending->user_id]) }}">
+                                    @csrf
+                                    <button class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-secondary text-white">Add to table &amp; fixtures</button>
+                                </form>
+                            @endif
+                            <button type="button"
+                                    class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-primary text-primary"
+                                    data-url="{{ route('tournaments.events.participants.remove', [$tournament, $event, $pending->user_id]) }}"
+                                    data-name="{{ $pending->user?->publicName() ?? 'this player' }}"
+                                    onclick="if (confirm('Remove ' + this.dataset.name + ' from this event?')) { const f = document.getElementById('remove-participant-form'); f.action = this.dataset.url; f.submit(); }">
+                                Remove
+                            </button>
+                        </div>
+                    </li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
+
     {{-- Public fixtures diagram once registration is closed and the bracket is ready --}}
     @if($event->fixturesArePublic())
         @include('tournaments.partials.fixture-diagram', [
@@ -416,7 +467,7 @@
 
                     {{-- Normal view (filtered when a filter is active) --}}
                     <div x-show="!editing">
-                        @include('tournaments.partials.league-point-table', ['event' => $event, 'tables' => $standings, 'selectable' => false])
+                        @include('tournaments.partials.league-point-table', ['event' => $event, 'tournament' => $tournament, 'tables' => $standings, 'selectable' => false, 'canRemove' => $canEditLateEntries])
                     </div>
 
                     {{-- Filter mode: full table with checkboxes before the ranking --}}

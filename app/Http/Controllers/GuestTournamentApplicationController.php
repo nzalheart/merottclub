@@ -56,9 +56,20 @@ class GuestTournamentApplicationController extends Controller
                 $request->user(),
             );
 
+            $pendingEvents = $tournament->events()
+                ->whereHas('pendingParticipants', fn ($query) => $query->where('user_id', $guest->id))
+                ->whereIn('id', $data['event_ids'])
+                ->pluck('name');
+
+            $message = 'Guest '.$guest->publicName().' added to the selected events.';
+            if ($pendingEvents->isNotEmpty()) {
+                $message .= ' Fixtures already exist for '.$pendingEvents->implode(', ')
+                    .', so the guest is pending and not in the table or schedule until you add them from the event page.';
+            }
+
             return redirect()
                 ->route('tournaments.show', $tournament)
-                ->with('status', 'Guest '.$guest->publicName().' added to the selected events.');
+                ->with('status', $message);
         });
     }
 

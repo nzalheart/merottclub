@@ -3,6 +3,9 @@
     /** @var list<array{pool:int, rows:list<array<string,mixed>>}> $tables */
     /** @var bool $selectable  Show a checkbox column before the rank (filter mode). */
     $selectable = (bool) ($selectable ?? false);
+    /** @var bool $canRemove  Managers can remove a player (and their fixtures) from the running league. */
+    $canRemove = (bool) ($canRemove ?? false);
+    /** @var \App\Models\Tournament|null $tournament */
 @endphp
 <div class="{{ $event->usesPools() ? 'grid gap-4 lg:grid-cols-2' : 'space-y-4' }}">
     @foreach($tables as $group)
@@ -35,6 +38,9 @@
                             <th class="px-2 py-2 font-semibold text-center">Pts</th>
                             <th class="px-2 py-2 font-semibold text-center" title="Sets won–lost (set difference)">Sets</th>
                             <th class="px-2 py-2 font-semibold text-center" title="Match points taken–lost (point difference)">MP</th>
+                            @if($canRemove)
+                                <th class="px-2 py-2 w-8"><span class="sr-only">Remove</span></th>
+                            @endif
                         </tr>
                     </thead>
                     <tbody>
@@ -66,6 +72,19 @@
                                 <td class="px-2 py-2 text-center font-bold text-secondary">{{ $row['points'] }}</td>
                                 <td class="px-2 py-2 text-center whitespace-nowrap">{{ $row['sets_for'] }}-{{ $row['sets_against'] }} <span class="font-semibold {{ $setDiffClass }}">({{ $setDiffLabel }})</span></td>
                                 <td class="px-2 py-2 text-center whitespace-nowrap">{{ $row['points_for'] }}-{{ $row['points_against'] }} <span class="font-semibold {{ $diffClass }}">({{ $diffLabel }})</span></td>
+                                @if($canRemove)
+                                    <td class="px-2 py-2 text-center">
+                                        <button type="button"
+                                                class="text-muted hover:text-primary"
+                                                title="Remove from event"
+                                                aria-label="Remove {{ $row['user']->publicName() }} from the event"
+                                                data-url="{{ route('tournaments.events.participants.remove', [$tournament, $event, $row['user']]) }}"
+                                                data-name="{{ $row['user']->publicName() }}"
+                                                onclick="if (confirm('Remove ' + this.dataset.name + ' from this event? Their fixtures will be deleted and they will leave the table.')) { const f = document.getElementById('remove-participant-form'); f.action = this.dataset.url; f.submit(); }">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                                        </button>
+                                    </td>
+                                @endif
                             </tr>
                         @endforeach
                     </tbody>

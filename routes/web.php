@@ -45,6 +45,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/tournaments/{tournament}/events/{event}/withdraw', [TournamentEventController::class, 'withdraw'])->name('tournaments.events.withdraw');
     Route::post('/tournaments/{tournament}/events/{event}/participants', [TournamentEventController::class, 'addParticipants'])->name('tournaments.events.participants.add');
     Route::delete('/tournaments/{tournament}/events/{event}/participants/{user}', [TournamentEventController::class, 'removeParticipant'])->name('tournaments.events.participants.remove');
+    Route::post('/tournaments/{tournament}/events/{event}/participants/{user}/approve', [TournamentEventController::class, 'approveParticipant'])->name('tournaments.events.participants.approve');
     Route::post('/tournaments/{tournament}/events/{event}/tiesheet', [TournamentEventController::class, 'saveTieSheet'])->name('tournaments.events.tiesheet');
     Route::post('/tournaments/{tournament}/events/{event}/randomize-pools', [TournamentEventController::class, 'randomizePools'])->name('tournaments.events.randomize-pools');
     Route::post('/tournaments/{tournament}/events/{event}/randomize-bracket', [TournamentEventController::class, 'randomizeBracket'])->name('tournaments.events.randomize-bracket');

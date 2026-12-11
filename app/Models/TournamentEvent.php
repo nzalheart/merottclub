@@ -134,9 +134,66 @@ class TournamentEvent extends Model
             ->orderBy('name');
     }
 
+    /**
+     * Confirmed players only: the people in the table and the fixtures.
+     */
     public function eventParticipants(): HasMany
     {
-        return $this->hasMany(TournamentEventParticipant::class)->orderBy('bracket_slot')->orderBy('id');
+        return $this->hasMany(TournamentEventParticipant::class)
+            ->where('status', TournamentEventParticipant::STATUS_CONFIRMED)
+            ->orderBy('bracket_slot')
+            ->orderBy('id');
+    }
+
+    /**
+     * Guests added after fixtures were created; not in the table or schedule until an admin adds them.
+     */
+    public function pendingParticipants(): HasMany
+    {
+        return $this->hasMany(TournamentEventParticipant::class)
+            ->where('status', TournamentEventParticipant::STATUS_PENDING)
+            ->orderBy('id');
+    }
+
+    /**
+     * Confirmed and pending players.
+     */
+    public function allEventParticipants(): HasMany
+    {
+        return $this->hasMany(TournamentEventParticipant::class)->orderBy('id');
+    }
+
+    /**
+     * Fixtures have already been generated for this event.
+     */
+    public function hasGeneratedFixtures(): bool
+    {
+        if (! in_array($this->status, [
+            self::STATUS_FIXTURES_CREATED,
+            self::STATUS_ACTIVE,
+            self::STATUS_ENDED,
+        ], true)) {
+            return false;
+        }
+
+        return $this->relationLoaded('matches')
+            ? $this->matches->isNotEmpty()
+            : $this->matches()->exists();
+    }
+
+    /**
+     * Players can still be added to / removed from a running league without rebuilding it:
+     * fixtures exist, the event is not finished and no knockout bracket has been generated yet.
+     */
+    public function acceptsLateEntries(): bool
+    {
+        if (! $this->hasLeagueStage() || $this->status === self::STATUS_ENDED || ! $this->hasGeneratedFixtures()) {
+            return false;
+        }
+
+        $matches = $this->relationLoaded('matches') ? $this->matches : $this->matches()->get(['id', 'stage']);
+
+        return ! $matches->contains(fn ($match) => $match->stage === TournamentMatch::STAGE_KNOCKOUT);
     }
 
     public function matches(): HasMany

@@ -87,6 +87,10 @@ class TournamentEventController extends Controller
             ? $event->eventParticipants->contains('user_id', $user->id)
             : false;
         $appliedUserIds = $event->eventParticipants->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+        $pendingParticipants = $canManage
+            ? $event->pendingParticipants()->with('user')->get()
+            : collect();
+        $canEditLateEntries = $canManage && $event->acceptsLateEntries();
         $memberDirectory = collect();
         if ($canManage && $event->isRegistering()) {
             // Members/managers + guest players. Applied guests/members float to the top.
@@ -145,6 +149,8 @@ class TournamentEventController extends Controller
             'fixtureSearchIndex',
             'fullStandings',
             'filterPlayerIds',
+            'pendingParticipants',
+            'canEditLateEntries',
         ));
     }
 
@@ -208,6 +214,19 @@ class TournamentEventController extends Controller
             return redirect()
                 ->route('tournaments.events.show', [$event->tournament, $event])
                 ->with('status', 'Player removed from the event.');
+        });
+    }
+
+    public function approveParticipant(Request $request, Tournament $tournament, TournamentEvent $event, User $user): RedirectResponse
+    {
+        $this->assertEventBelongs($tournament, $event);
+
+        return $this->attempt(function () use ($request, $event, $user) {
+            $this->tournaments->approvePendingParticipant($event, $request->user(), $user);
+
+            return redirect()
+                ->route('tournaments.events.show', [$event->tournament, $event])
+                ->with('status', $user->publicName().' was added to the table and fixtures.');
         });
     }
 

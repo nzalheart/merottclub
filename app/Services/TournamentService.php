@@ -152,7 +152,7 @@ class TournamentService
         foreach ($tournament->events as $event) {
             if ($event->isRegistering()) {
                 $event->participants()->detach($user->id);
-            } elseif ($event->eventParticipants()->where('user_id', $user->id)->exists()) {
+            } elseif ($event->allEventParticipants()->where('user_id', $user->id)->exists()) {
                 throw new InvalidArgumentException('Cannot leave after an event you joined has closed registration.');
             }
         }
@@ -234,7 +234,7 @@ class TournamentService
 
         foreach ($tournament->events as $event) {
             if (! $event->isRegistering()) {
-                $inEvent = $event->eventParticipants()->where('user_id', $member->id)->exists();
+                $inEvent = $event->allEventParticipants()->where('user_id', $member->id)->exists();
                 if ($inEvent) {
                     throw new InvalidArgumentException('Cannot remove a player after registration has closed. Remove them from the event first while it is registering players.');
                 }
@@ -424,6 +424,14 @@ class TournamentService
             }
         }
 
+        // Once fixtures exist, new guests never go straight into the table/schedule. They wait as
+        // "pending" until an admin adds them. Events that cannot take late entries are rejected.
+        foreach ($events as $event) {
+            if ($event->hasGeneratedFixtures() && ! $event->acceptsLateEntries()) {
+                throw new InvalidArgumentException("{$event->name} already has final fixtures, so players can no longer be added.");
+            }
+        }
+
         return DB::transaction(function () use ($tournament, $guestData, $events, $actor) {
             $guest = $this->resolveOrCreateGuest($guestData);
 
@@ -436,14 +444,17 @@ class TournamentService
             }
 
             foreach ($events as $event) {
-                if ($event->eventParticipants()->where('user_id', $guest->id)->exists()) {
+                if ($event->allEventParticipants()->where('user_id', $guest->id)->exists()) {
                     continue;
                 }
 
-                $event->eventParticipants()->create([
+                $event->allEventParticipants()->create([
                     'user_id' => $guest->id,
                     'pool_number' => null,
                     'bracket_slot' => null,
+                    'status' => $event->hasGeneratedFixtures()
+                        ? TournamentEventParticipant::STATUS_PENDING
+                        : TournamentEventParticipant::STATUS_CONFIRMED,
                 ]);
             }
 
@@ -502,10 +513,137 @@ class TournamentService
     public function removeEventParticipant(TournamentEvent $event, User $actor, User $member): void
     {
         $this->assertCanManage($event->tournament, $actor);
-        $this->assertEventEditable($event);
 
-        $event->participants()->detach($member->id);
-        $this->reindexBracketSlots($event);
+        if (! $event->hasGeneratedFixtures()) {
+            $this->assertEventEditable($event);
+
+            $event->participants()->detach($member->id);
+            $this->reindexBracketSlots($event);
+
+            return;
+        }
+
+        $row = $event->allEventParticipants()->where('user_id', $member->id)->first();
+        if (! $row) {
+            throw new InvalidArgumentException('That player is not in this event.');
+        }
+
+        // Pending guests are not in the table or schedule, so they can always be dropped.
+        if ($row->isPending()) {
+            $row->delete();
+
+            return;
+        }
+
+        if (! $event->acceptsLateEntries()) {
+            throw new InvalidArgumentException('Players cannot be removed once the event has ended or its knockout bracket has been created.');
+        }
+
+        DB::transaction(function () use ($event, $row, $member) {
+            // Remove the player's fixtures (played or not) so they disappear from the table too.
+            $event->matches()
+                ->where('stage', TournamentMatch::STAGE_LEAGUE)
+                ->where(function ($query) use ($member) {
+                    $query->where('player1_id', $member->id)->orWhere('player2_id', $member->id);
+                })
+                ->delete();
+
+            $row->delete();
+
+            $this->finishLeagueIfComplete($event->fresh());
+        });
+    }
+
+    /**
+     * Move a pending guest into the table and create their missing fixtures against everyone
+     * already in their group. Existing matches and scores are left untouched.
+     */
+    public function approvePendingParticipant(TournamentEvent $event, User $actor, User $member): void
+    {
+        $this->assertCanManage($event->tournament, $actor);
+
+        DB::transaction(function () use ($event, $member) {
+            $event = TournamentEvent::query()->lockForUpdate()->findOrFail($event->id);
+
+            $participant = $event->pendingParticipants()->where('user_id', $member->id)->first();
+            if (! $participant) {
+                throw new InvalidArgumentException('That player is not waiting to be added to this event.');
+            }
+
+            if (! $event->acceptsLateEntries()) {
+                throw new InvalidArgumentException('Fixtures are final for this event, so the player cannot be added to the schedule.');
+            }
+
+            $confirmed = $event->eventParticipants()->get();
+
+            if ($event->isCompleteLeague()) {
+                $pool = 1;
+            } else {
+                $poolCount = max(1, (int) $event->pool_count);
+                $counts = array_fill(1, $poolCount, 0);
+                foreach ($confirmed as $other) {
+                    $number = (int) ($other->pool_number ?: 1);
+                    if (isset($counts[$number])) {
+                        $counts[$number]++;
+                    }
+                }
+                asort($counts);
+                $pool = (int) array_key_first($counts);
+            }
+
+            $participant->update([
+                'status' => TournamentEventParticipant::STATUS_CONFIRMED,
+                'pool_number' => $pool,
+                'seed' => (int) $confirmed->max('seed') + 1,
+            ]);
+
+            $opponents = $confirmed
+                ->filter(fn ($other) => $event->isCompleteLeague() || (int) ($other->pool_number ?: 1) === $pool)
+                ->pluck('user_id')
+                ->map(fn ($id) => (int) $id)
+                ->values();
+
+            $leagueMatches = $event->matches()->where('stage', TournamentMatch::STAGE_LEAGUE);
+            $round = (int) (clone $leagueMatches)->where('pool_number', $pool)->max('round');
+            $sort = (int) $event->matches()->max('sort_order');
+            $bestOf = $event->bestOfForStage('league');
+            $prefix = $event->isCompleteLeague() ? null : 'Pool '.$this->poolLetter($pool);
+
+            foreach ($opponents as $opponentId) {
+                $round++;
+                $event->matches()->create([
+                    'stage' => TournamentMatch::STAGE_LEAGUE,
+                    'round' => $round,
+                    'round_label' => $prefix ? $prefix.' · Round '.$round : 'Round '.$round,
+                    'pool_number' => $pool,
+                    'player1_id' => $opponentId,
+                    'player2_id' => $member->id,
+                    'best_of' => $bestOf,
+                    'status' => TournamentMatch::STATUS_READY,
+                    'sort_order' => ++$sort,
+                ]);
+            }
+        });
+    }
+
+    /**
+     * After a league player is removed, finish the league if every remaining match is already played.
+     */
+    protected function finishLeagueIfComplete(TournamentEvent $event): void
+    {
+        $leagueMatches = $event->matches()->where('stage', TournamentMatch::STAGE_LEAGUE);
+
+        if (! (clone $leagueMatches)->exists()
+            || (clone $leagueMatches)->where('status', '!=', TournamentMatch::STATUS_COMPLETED)->exists()) {
+            return;
+        }
+
+        if ($event->format === TournamentEvent::FORMAT_LEAGUE) {
+            $event->update(['status' => TournamentEvent::STATUS_ENDED]);
+            $this->maybeCompleteTournament($event->tournament);
+        } elseif ($event->format === TournamentEvent::FORMAT_LEAGUE_KNOCKOUT) {
+            $this->promoteFromLeagueToKnockout($event);
+        }
     }
 
     /**
