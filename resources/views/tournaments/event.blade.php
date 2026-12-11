@@ -350,108 +350,80 @@
             </section>
 
             <section class="space-y-3" x-show="fixtureQuery.trim() === ''" x-cloak>
-                {{-- Player filter: tick players, then Create filter. Table + fixtures are limited to them. --}}
-                @php $filterActive = ! empty($filterPlayerIds); @endphp
+                @php
+                    $filterActive = ! empty($filterPlayerIds);
+                    $tableUrl = route('tournaments.events.show', [$tournament, $event]);
+                @endphp
+                {{-- Filter lives in the table itself: Filter → tick players → Apply. --}}
                 <form method="GET"
-                      action="{{ route('tournaments.events.show', [$tournament, $event]) }}"
-                      class="surface-card rounded-2xl overflow-hidden"
+                      action="{{ $tableUrl }}"
+                      class="space-y-3"
                       x-data="{
+                          editing: false,
                           selected: @js($filterPlayerIds),
-                          open: {{ $filterActive ? 'true' : 'false' }},
-                          all: @js(collect($filterOptions)->pluck('id')->all()),
+                          toggleGroup(ids, on) {
+                              this.selected = on
+                                  ? [...new Set([...this.selected, ...ids])]
+                                  : this.selected.filter(id => !ids.includes(id));
+                          },
+                          startEditing() { this.selected = @js($filterPlayerIds); this.editing = true; },
+                          cancelEditing() { this.selected = @js($filterPlayerIds); this.editing = false; },
                       }">
-                    <div class="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                        <button type="button" class="flex items-center gap-2 text-left" @click="open = !open" :aria-expanded="open.toString()">
-                            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Filter players</h3>
-                            @if($filterActive)
-                                <span class="px-2 py-0.5 rounded-full bg-secondary-soft text-secondary text-[11px] font-semibold">{{ count($filterPlayerIds) }} selected</span>
-                            @endif
-                            <svg class="w-3.5 h-3.5 text-muted transition" :class="open ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
-                        </button>
-                        @if($filterActive)
-                            <a href="{{ route('tournaments.events.show', [$tournament, $event]) }}"
-                               class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle">Clear filter</a>
-                        @endif
-                    </div>
-                    <div x-show="open" x-cloak class="px-4 pb-4 space-y-3 border-t border-theme/70 pt-3">
-                        <div class="flex flex-wrap gap-2">
-                            @foreach($filterOptions as $option)
-                                <label class="inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer transition"
-                                       :class="selected.includes({{ $option['id'] }}) ? 'bg-secondary-soft text-secondary border-secondary/40' : 'bg-white text-ink border-theme hover:border-secondary/40'">
-                                    <input type="checkbox" name="players[]" value="{{ $option['id'] }}"
-                                           class="rounded border-theme"
-                                           x-model.number="selected">
-                                    {{ $option['name'] }}
-                                </label>
-                            @endforeach
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
+                                Point table
+                                @if($filterActive)<span class="normal-case tracking-normal text-secondary" x-show="!editing">· filtered ({{ count($filterPlayerIds) }} players)</span>@endif
+                                <span class="normal-case tracking-normal text-secondary" x-show="editing" x-cloak>· choose players (<span x-text="selected.length"></span> selected)</span>
+                            </h3>
+                            <p class="text-[11px] text-muted mt-0.5">Tiebreak: {{ $event->leagueTiebreakLabel() }}</p>
                         </div>
                         <div class="flex flex-wrap items-center gap-2">
-                            <button type="submit"
-                                    class="px-4 py-2 rounded-xl text-xs font-semibold bg-secondary text-white disabled:opacity-40"
-                                    :disabled="selected.length === 0">
-                                Create filter
-                            </button>
-                            <button type="button" class="px-3 py-2 rounded-xl text-xs font-semibold border pill-idle" @click="selected = [...all]">Select all</button>
-                            <button type="button" class="px-3 py-2 rounded-xl text-xs font-semibold border pill-idle" @click="selected = []">Deselect all</button>
-                            <p class="text-[11px] text-muted">Table counts only matches between the selected players. Fixtures show every match involving them, played or remaining.</p>
+                            <template x-if="!editing">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button"
+                                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5 {{ $filterActive ? 'pill-active' : 'pill-idle' }}"
+                                            @click="startEditing()">
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4h18l-7 8v6l-4 2v-8L3 4z"></path></svg>
+                                        Filter
+                                    </button>
+                                    @if($filterActive)
+                                        <a href="{{ $tableUrl }}" class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle">Clear filter</a>
+                                    @endif
+                                </div>
+                            </template>
+                            <template x-if="editing">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="submit"
+                                            class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-secondary text-white disabled:opacity-40"
+                                            :disabled="selected.length === 0">
+                                        Filter
+                                    </button>
+                                    <button type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle" @click="cancelEditing()">Cancel</button>
+                                    @if($filterActive)
+                                        <a href="{{ $tableUrl }}" class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle">Clear filter</a>
+                                    @endif
+                                </div>
+                            </template>
                         </div>
                     </div>
-                </form>
 
-                <div class="flex flex-wrap items-end justify-between gap-2">
-                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
-                        Point table
-                        @if($filterActive)<span class="normal-case tracking-normal text-secondary">· filtered ({{ count($filterPlayerIds) }} players)</span>@endif
-                    </h3>
-                    <p class="text-[11px] text-muted">Tiebreak: {{ $event->leagueTiebreakLabel() }}</p>
-                </div>
-                <div class="{{ $event->usesPools() ? 'grid gap-4 lg:grid-cols-2' : 'space-y-4' }}">
-                    @foreach($standings as $group)
-                        <div class="surface-card rounded-2xl overflow-hidden">
-                            <div class="px-4 py-2 bg-surface border-b border-theme text-xs font-bold uppercase text-secondary">
-                                {{ $event->usesPools() ? 'Pool '.chr(64 + $group['pool']) : 'League' }}
-                            </div>
-                            <div class="overflow-x-auto">
-                                <table class="w-full text-xs">
-                                    <thead>
-                                        <tr class="text-muted text-left">
-                                            <th class="px-3 py-2 font-semibold">#</th>
-                                            <th class="px-3 py-2 font-semibold">Player</th>
-                                            <th class="px-2 py-2 font-semibold text-center">P</th>
-                                            <th class="px-2 py-2 font-semibold text-center">W</th>
-                                            <th class="px-2 py-2 font-semibold text-center">L</th>
-                                            <th class="px-2 py-2 font-semibold text-center">Pts</th>
-                                            <th class="px-2 py-2 font-semibold text-center" title="Sets won–lost (set difference)">Sets</th>
-                                            <th class="px-2 py-2 font-semibold text-center" title="Match points taken–lost (point difference)">MP</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach($group['rows'] as $i => $row)
-                                            @php
-                                                $pointDiff = (int) ($row['point_diff'] ?? ($row['points_for'] - $row['points_against']));
-                                                $diffLabel = ($pointDiff > 0 ? '+' : '').$pointDiff;
-                                                $diffClass = $pointDiff > 0 ? 'text-green-600' : ($pointDiff < 0 ? 'text-red-600' : 'text-muted');
-                                                $setDiff = (int) ($row['set_diff'] ?? ($row['sets_for'] - $row['sets_against']));
-                                                $setDiffLabel = ($setDiff > 0 ? '+' : '').$setDiff;
-                                                $setDiffClass = $setDiff > 0 ? 'text-green-600' : ($setDiff < 0 ? 'text-red-600' : 'text-muted');
-                                            @endphp
-                                            <tr class="border-t border-slate-100">
-                                                <td class="px-3 py-2 text-muted">{{ $i + 1 }}</td>
-                                                <td class="px-3 py-2 font-semibold text-ink">{{ $row['user']->publicName() }}</td>
-                                                <td class="px-2 py-2 text-center">{{ $row['played'] }}</td>
-                                                <td class="px-2 py-2 text-center">{{ $row['wins'] }}</td>
-                                                <td class="px-2 py-2 text-center">{{ $row['losses'] }}</td>
-                                                <td class="px-2 py-2 text-center font-bold text-secondary">{{ $row['points'] }}</td>
-                                                <td class="px-2 py-2 text-center whitespace-nowrap">{{ $row['sets_for'] }}-{{ $row['sets_against'] }} <span class="font-semibold {{ $setDiffClass }}">({{ $setDiffLabel }})</span></td>
-                                                <td class="px-2 py-2 text-center whitespace-nowrap">{{ $row['points_for'] }}-{{ $row['points_against'] }} <span class="font-semibold {{ $diffClass }}">({{ $diffLabel }})</span></td>
-                                            </tr>
-                                        @endforeach
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    @endforeach
-                </div>
+                    @if($filterActive)
+                        <p class="text-[11px] text-muted" x-show="!editing">
+                            Table counts only matches between the selected players. Fixtures below show all their played and remaining matches.
+                        </p>
+                    @endif
+
+                    {{-- Normal view (filtered when a filter is active) --}}
+                    <div x-show="!editing">
+                        @include('tournaments.partials.league-point-table', ['event' => $event, 'tables' => $standings, 'selectable' => false])
+                    </div>
+
+                    {{-- Filter mode: full table with checkboxes before the ranking --}}
+                    <div x-show="editing" x-cloak>
+                        @include('tournaments.partials.league-point-table', ['event' => $event, 'tables' => $fullStandings, 'selectable' => true])
+                    </div>
+                </form>
             </section>
 
             <section class="space-y-3">

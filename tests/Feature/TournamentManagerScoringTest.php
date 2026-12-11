@@ -370,10 +370,15 @@ class TournamentManagerScoringTest extends TestCase
 
         $response = $this->get(route('tournaments.events.show', [$tournament, $event]).'?players[]='.$a->id.'&players[]='.$b->id)
             ->assertOk()
-            ->assertSee('Filter players')
-            ->assertSee('Create filter')
             ->assertSee('Clear filter')
-            ->assertSee('filtered (2 players)', false);
+            ->assertSee('filtered (2 players)', false)
+            ->assertSee('name="players[]"', false);
+
+        // No filter: no "Clear filter" button, but the Filter button is there.
+        $this->get(route('tournaments.events.show', [$tournament, $event]))
+            ->assertOk()
+            ->assertDontSee('Clear filter')
+            ->assertSee('Filter');
     }
 
     public function test_scores_can_be_saved_on_later_round_while_earlier_round_incomplete(): void

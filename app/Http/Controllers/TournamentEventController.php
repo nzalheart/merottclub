@@ -73,18 +73,12 @@ class TournamentEventController extends Controller
                 ->values()
                 ->all()
             : [];
-        $filterOptions = $event->eventParticipants
-            ->map(fn ($p) => [
-                'id' => (int) $p->user_id,
-                'name' => $p->user?->publicName() ?? 'Player',
-            ])
-            ->sortBy(fn ($p) => mb_strtolower($p['name']))
-            ->values()
-            ->all();
 
-        $standings = $event->hasLeagueStage()
-            ? $this->tournaments->standings($event, $filterPlayerIds === [] ? null : $filterPlayerIds)
-            : [];
+        // Full table (used for choosing players) and the table actually shown (filtered when a filter is set).
+        $fullStandings = $event->hasLeagueStage() ? $this->tournaments->standings($event) : [];
+        $standings = $filterPlayerIds === []
+            ? $fullStandings
+            : $this->tournaments->standings($event, $filterPlayerIds);
         $user = $request->user();
         $isCreator = $tournament->isCreator($user);
         $canManage = $user instanceof User && $tournament->canBeManagedBy($user);
@@ -149,8 +143,8 @@ class TournamentEventController extends Controller
             'knockoutRounds',
             'leagueMatches',
             'fixtureSearchIndex',
+            'fullStandings',
             'filterPlayerIds',
-            'filterOptions',
         ));
     }
 
