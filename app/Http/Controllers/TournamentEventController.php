@@ -62,7 +62,29 @@ class TournamentEventController extends Controller
             'matches.winner',
         ]);
 
-        $standings = $event->hasLeagueStage() ? $this->tournaments->standings($event) : [];
+        // Optional league filter: ?players[]=id — table and fixtures limited to those players.
+        $participantIds = $event->eventParticipants->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+        $filterPlayerIds = $event->hasLeagueStage()
+            ? collect((array) $request->query('players', []))
+                ->filter(fn ($id) => is_numeric($id))
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->intersect($participantIds)
+                ->values()
+                ->all()
+            : [];
+        $filterOptions = $event->eventParticipants
+            ->map(fn ($p) => [
+                'id' => (int) $p->user_id,
+                'name' => $p->user?->publicName() ?? 'Player',
+            ])
+            ->sortBy(fn ($p) => mb_strtolower($p['name']))
+            ->values()
+            ->all();
+
+        $standings = $event->hasLeagueStage()
+            ? $this->tournaments->standings($event, $filterPlayerIds === [] ? null : $filterPlayerIds)
+            : [];
         $user = $request->user();
         $isCreator = $tournament->isCreator($user);
         $canManage = $user instanceof User && $tournament->canBeManagedBy($user);
@@ -107,6 +129,8 @@ class TournamentEventController extends Controller
 
             return [
                 'id' => (int) $match->id,
+                'p1' => (int) $match->player1_id,
+                'p2' => (int) $match->player2_id,
                 'search' => mb_strtolower($names),
                 'completed' => $match->status === 'completed',
             ];
@@ -125,6 +149,8 @@ class TournamentEventController extends Controller
             'knockoutRounds',
             'leagueMatches',
             'fixtureSearchIndex',
+            'filterPlayerIds',
+            'filterOptions',
         ));
     }
 

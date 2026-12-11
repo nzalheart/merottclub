@@ -875,9 +875,13 @@ class TournamentService
     }
 
     /**
+     * When $onlyPlayerIds is given, the table is built only from those players and
+     * only from matches played between them (same ranking rules apply).
+     *
+     * @param  list<int>|null  $onlyPlayerIds
      * @return list<array{pool:int, rows:list<array<string,mixed>>}>
      */
-    public function standings(TournamentEvent $event): array
+    public function standings(TournamentEvent $event, ?array $onlyPlayerIds = null): array
     {
         $participants = $event->eventParticipants()->with('user')->get();
         $leagueMatches = $event->matches()
@@ -890,7 +894,18 @@ class TournamentService
             : $participants->groupBy(fn ($p) => (int) ($p->pool_number ?: 1));
         $result = [];
 
+        $onlySet = $onlyPlayerIds === null
+            ? null
+            : array_fill_keys(array_map('intval', $onlyPlayerIds), true);
+
         foreach ($byPool->sortKeys() as $pool => $players) {
+            if ($onlySet !== null) {
+                $players = $players->filter(fn ($p) => isset($onlySet[(int) $p->user_id]))->values();
+                if ($players->isEmpty()) {
+                    continue;
+                }
+            }
+
             $stats = [];
             foreach ($players as $p) {
                 $stats[$p->user_id] = [

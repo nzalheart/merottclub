@@ -283,6 +283,7 @@
              x-data="{
                 fixtureQuery: '',
                 showCompleted: false,
+                filterIds: @js($filterPlayerIds ?? []),
                 index: @js($fixtureSearchIndex ?? []),
                 matchesQuery(id) {
                     const q = this.fixtureQuery.trim().toLowerCase();
@@ -294,6 +295,11 @@
                 },
                 fixtureVisible(id) {
                     const row = this.index.find(item => item.id === id);
+                    if (this.filterIds.length) {
+                        // Player filter: every match (played or remaining) involving a selected player.
+                        if (!row || !(this.filterIds.includes(row.p1) || this.filterIds.includes(row.p2))) return false;
+                        return this.matchesQuery(id);
+                    }
                     if (!this.showCompleted && row?.completed) return false;
                     return this.matchesQuery(id);
                 },
@@ -344,8 +350,59 @@
             </section>
 
             <section class="space-y-3" x-show="fixtureQuery.trim() === ''" x-cloak>
+                {{-- Player filter: tick players, then Create filter. Table + fixtures are limited to them. --}}
+                @php $filterActive = ! empty($filterPlayerIds); @endphp
+                <form method="GET"
+                      action="{{ route('tournaments.events.show', [$tournament, $event]) }}"
+                      class="surface-card rounded-2xl overflow-hidden"
+                      x-data="{
+                          selected: @js($filterPlayerIds),
+                          open: {{ $filterActive ? 'true' : 'false' }},
+                          all: @js(collect($filterOptions)->pluck('id')->all()),
+                      }">
+                    <div class="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                        <button type="button" class="flex items-center gap-2 text-left" @click="open = !open" :aria-expanded="open.toString()">
+                            <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Filter players</h3>
+                            @if($filterActive)
+                                <span class="px-2 py-0.5 rounded-full bg-secondary-soft text-secondary text-[11px] font-semibold">{{ count($filterPlayerIds) }} selected</span>
+                            @endif
+                            <svg class="w-3.5 h-3.5 text-muted transition" :class="open ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                        </button>
+                        @if($filterActive)
+                            <a href="{{ route('tournaments.events.show', [$tournament, $event]) }}"
+                               class="px-3 py-1.5 rounded-lg text-xs font-semibold border pill-idle">Clear filter</a>
+                        @endif
+                    </div>
+                    <div x-show="open" x-cloak class="px-4 pb-4 space-y-3 border-t border-theme/70 pt-3">
+                        <div class="flex flex-wrap gap-2">
+                            @foreach($filterOptions as $option)
+                                <label class="inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer transition"
+                                       :class="selected.includes({{ $option['id'] }}) ? 'bg-secondary-soft text-secondary border-secondary/40' : 'bg-white text-ink border-theme hover:border-secondary/40'">
+                                    <input type="checkbox" name="players[]" value="{{ $option['id'] }}"
+                                           class="rounded border-theme"
+                                           x-model.number="selected">
+                                    {{ $option['name'] }}
+                                </label>
+                            @endforeach
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="submit"
+                                    class="px-4 py-2 rounded-xl text-xs font-semibold bg-secondary text-white disabled:opacity-40"
+                                    :disabled="selected.length === 0">
+                                Create filter
+                            </button>
+                            <button type="button" class="px-3 py-2 rounded-xl text-xs font-semibold border pill-idle" @click="selected = [...all]">Select all</button>
+                            <button type="button" class="px-3 py-2 rounded-xl text-xs font-semibold border pill-idle" @click="selected = []">Deselect all</button>
+                            <p class="text-[11px] text-muted">Table counts only matches between the selected players. Fixtures show every match involving them, played or remaining.</p>
+                        </div>
+                    </div>
+                </form>
+
                 <div class="flex flex-wrap items-end justify-between gap-2">
-                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">Point table</h3>
+                    <h3 class="text-xs uppercase tracking-wider text-muted font-semibold">
+                        Point table
+                        @if($filterActive)<span class="normal-case tracking-normal text-secondary">· filtered ({{ count($filterPlayerIds) }} players)</span>@endif
+                    </h3>
                     <p class="text-[11px] text-muted">Tiebreak: {{ $event->leagueTiebreakLabel() }}</p>
                 </div>
                 <div class="{{ $event->usesPools() ? 'grid gap-4 lg:grid-cols-2' : 'space-y-4' }}">
@@ -403,7 +460,8 @@
                         <span x-show="fixtureQuery.trim() === ''">{{ $event->isCompleteLeague() ? 'Fixtures' : 'Group matches' }}</span>
                         <span x-show="fixtureQuery.trim() !== ''" x-cloak>Matching fixtures</span>
                     </h3>
-                    <p class="text-[11px] text-muted" x-show="!showCompleted" x-cloak>Completed fixtures are hidden</p>
+                    <p class="text-[11px] text-muted" x-show="!showCompleted && filterIds.length === 0" x-cloak>Completed fixtures are hidden</p>
+                    <p class="text-[11px] text-secondary font-semibold" x-show="filterIds.length > 0" x-cloak>Showing played and remaining matches of the selected players</p>
                 </div>
                 @if($event->isCompleteLeague())
                     @php

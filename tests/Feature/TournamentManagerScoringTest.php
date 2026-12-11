@@ -333,6 +333,49 @@ class TournamentManagerScoringTest extends TestCase
         $this->assertSame($b->id, $rows[0]['user']->id);
     }
 
+    public function test_league_standings_can_be_filtered_to_selected_players(): void
+    {
+        $manager = User::factory()->manager()->create();
+        [$a, $b, $c, $d] = User::factory()->member()->count(4)->create();
+        $service = app(TournamentService::class);
+
+        $tournament = $service->createTournament($manager, [
+            'name' => 'Filter League',
+            'visibility' => Tournament::VISIBILITY_PUBLIC,
+        ]);
+        $event = $service->createEvent($tournament, $manager, [
+            'name' => 'League',
+            'format' => TournamentEvent::FORMAT_LEAGUE,
+            'best_of_mode' => TournamentEvent::BEST_OF_FIXED,
+            'best_of' => 3,
+        ]);
+        $service->addEventParticipants($event, $manager, [$a->id, $b->id, $c->id, $d->id]);
+        $service->startEvent($event->fresh(), $manager);
+
+        $ab = $event->fresh()->matches()
+            ->where(fn ($q) => $q->where('player1_id', $a->id)->where('player2_id', $b->id))
+            ->orWhere(fn ($q) => $q->where('player1_id', $b->id)->where('player2_id', $a->id))
+            ->firstOrFail();
+        $sets = [['side1_score' => 11, 'side2_score' => 5], ['side1_score' => 11, 'side2_score' => 6]];
+        $service->saveMatchScores($ab, $manager, $ab->player1_id === $a->id
+            ? $sets
+            : array_map(fn ($s) => ['side1_score' => $s['side2_score'], 'side2_score' => $s['side1_score']], $sets));
+
+        $rows = $service->standings($event->fresh(), [$a->id, $b->id, $c->id])[0]['rows'];
+        $this->assertCount(3, $rows);
+        $this->assertSame($a->id, $rows[0]['user']->id);
+        $this->assertSame(2, $rows[0]['points']);
+        $this->assertSame(1, $rows[0]['played']);
+        $this->assertNotContains($d->id, collect($rows)->pluck('user.id')->all());
+
+        $response = $this->get(route('tournaments.events.show', [$tournament, $event]).'?players[]='.$a->id.'&players[]='.$b->id)
+            ->assertOk()
+            ->assertSee('Filter players')
+            ->assertSee('Create filter')
+            ->assertSee('Clear filter')
+            ->assertSee('filtered (2 players)', false);
+    }
+
     public function test_scores_can_be_saved_on_later_round_while_earlier_round_incomplete(): void
     {
         $manager = User::factory()->manager()->create();
