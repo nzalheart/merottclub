@@ -77,7 +77,7 @@ class GuestTournamentApplicationController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'max:255'],
+            'email' => ['nullable', 'email', 'max:255'],
             'phone' => ['nullable', 'string', 'max:255'],
             'gender' => ['required', 'in:'.implode(',', array_keys(User::GENDERS))],
             'date_of_birth' => ['nullable', 'date', 'before:today'],
@@ -99,14 +99,14 @@ class GuestTournamentApplicationController extends Controller
     }
 
     /**
-     * @param  array{name:string,email:string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $data
-     * @return array{name:string,email:string,phone:?string,gender:string,date_of_birth:?string,team:?string,address:?string}
+     * @param  array{name:string,email?:?string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $data
+     * @return array{name:string,email:?string,phone:?string,gender:string,date_of_birth:?string,team:?string,address:?string}
      */
     protected function guestFields(array $data): array
     {
         return [
             'name' => $data['name'],
-            'email' => $data['email'],
+            'email' => $data['email'] ?? null,
             'phone' => $data['phone'] ?? null,
             'gender' => $data['gender'],
             'date_of_birth' => $data['date_of_birth'] ?? null,

@@ -364,9 +364,8 @@
                                             <th class="px-2 py-2 font-semibold text-center">W</th>
                                             <th class="px-2 py-2 font-semibold text-center">L</th>
                                             <th class="px-2 py-2 font-semibold text-center">Pts</th>
-                                            <th class="px-2 py-2 font-semibold text-center">Sets</th>
-                                            <th class="px-2 py-2 font-semibold text-center" title="Match points taken–lost">MP</th>
-                                            <th class="px-2 py-2 font-semibold text-center" title="Match point difference">Diff</th>
+                                            <th class="px-2 py-2 font-semibold text-center" title="Sets won–lost (set difference)">Sets</th>
+                                            <th class="px-2 py-2 font-semibold text-center" title="Match points taken–lost (point difference)">MP</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -374,6 +373,10 @@
                                             @php
                                                 $pointDiff = (int) ($row['point_diff'] ?? ($row['points_for'] - $row['points_against']));
                                                 $diffLabel = ($pointDiff > 0 ? '+' : '').$pointDiff;
+                                                $diffClass = $pointDiff > 0 ? 'text-green-600' : ($pointDiff < 0 ? 'text-red-600' : 'text-muted');
+                                                $setDiff = (int) ($row['set_diff'] ?? ($row['sets_for'] - $row['sets_against']));
+                                                $setDiffLabel = ($setDiff > 0 ? '+' : '').$setDiff;
+                                                $setDiffClass = $setDiff > 0 ? 'text-green-600' : ($setDiff < 0 ? 'text-red-600' : 'text-muted');
                                             @endphp
                                             <tr class="border-t border-slate-100">
                                                 <td class="px-3 py-2 text-muted">{{ $i + 1 }}</td>
@@ -382,9 +385,8 @@
                                                 <td class="px-2 py-2 text-center">{{ $row['wins'] }}</td>
                                                 <td class="px-2 py-2 text-center">{{ $row['losses'] }}</td>
                                                 <td class="px-2 py-2 text-center font-bold text-secondary">{{ $row['points'] }}</td>
-                                                <td class="px-2 py-2 text-center">{{ $row['sets_for'] }}-{{ $row['sets_against'] }}</td>
-                                                <td class="px-2 py-2 text-center">{{ $row['points_for'] }}-{{ $row['points_against'] }}</td>
-                                                <td class="px-2 py-2 text-center font-semibold {{ $pointDiff > 0 ? 'text-secondary' : ($pointDiff < 0 ? 'text-primary' : 'text-muted') }}">{{ $diffLabel }}</td>
+                                                <td class="px-2 py-2 text-center whitespace-nowrap">{{ $row['sets_for'] }}-{{ $row['sets_against'] }} <span class="font-semibold {{ $setDiffClass }}">({{ $setDiffLabel }})</span></td>
+                                                <td class="px-2 py-2 text-center whitespace-nowrap">{{ $row['points_for'] }}-{{ $row['points_against'] }} <span class="font-semibold {{ $diffClass }}">({{ $diffLabel }})</span></td>
                                             </tr>
                                         @endforeach
                                     </tbody>
@@ -870,11 +872,15 @@
                                     <label class="block text-[10px] font-bold uppercase tracking-wide text-muted mb-1">Tiebreak (equal points)</label>
                                     <select x-model="leagueTiebreak"
                                             class="w-full rounded-lg border border-theme px-2.5 py-1.5 text-sm bg-white">
-                                        <option value="head_to_head">Head-to-head, then set / point difference</option>
-                                        <option value="set_then_point">Overall set difference, then point difference</option>
+                                        @foreach(\App\Models\TournamentEvent::leagueTiebreakOptions() as $value => $label)
+                                            <option value="{{ $value }}">{{ $label }}</option>
+                                        @endforeach
                                     </select>
-                                    <p class="mt-1 text-[11px] text-muted">
-                                        Used when players finish on the same league points{{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? ' (including qualification order)' : '' }}.
+                                    <p class="mt-1 text-[11px] text-muted" x-show="leagueTiebreak === 'head_to_head'" x-cloak>
+                                        Head-to-head orders players on equal points. Set counts apply only when those players are still tied head-to-head{{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? ' (including qualification order)' : '' }}.
+                                    </p>
+                                    <p class="mt-1 text-[11px] text-muted" x-show="leagueTiebreak !== 'head_to_head'" x-cloak>
+                                        Equal points are ordered by overall set difference, then point difference{{ $event->format === \App\Models\TournamentEvent::FORMAT_LEAGUE_KNOCKOUT ? ' (including qualification order)' : '' }}.
                                     </p>
                                 </div>
                             </div>

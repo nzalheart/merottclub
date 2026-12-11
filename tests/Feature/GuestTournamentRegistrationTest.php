@@ -77,6 +77,27 @@ class GuestTournamentRegistrationTest extends TestCase
         $this->assertFalse(User::query()->activePlayers()->whereKey($guest->id)->exists());
     }
 
+    public function test_guest_can_apply_without_email(): void
+    {
+        extract($this->createOpenTournamentWithEvent());
+
+        foreach (['No Email One', 'No Email Two'] as $name) {
+            $this->post(route('tournaments.guests.apply', $tournament), [
+                'name' => $name,
+                'email' => '',
+                'gender' => 'male',
+                'event_ids' => [$event->id],
+            ])->assertRedirect(route('tournaments.show', $tournament))
+                ->assertSessionHasNoErrors();
+        }
+
+        $guests = User::query()->guests()->whereNull('email')->get();
+
+        $this->assertCount(2, $guests);
+        $this->assertSame(2, $event->fresh()->eventParticipants()->count());
+        $this->assertTrue($guests->every(fn (User $guest) => ! $guest->canLogin()));
+    }
+
     public function test_guest_cannot_use_member_email(): void
     {
         extract($this->createOpenTournamentWithEvent());

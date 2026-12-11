@@ -19,7 +19,7 @@ class TournamentEvent extends Model
 
     public const BEST_OF_ADVANCED = 'advanced';
 
-    /** After league points: head-to-head among tied players, then set/point diff. */
+    /** After league points: head-to-head, then sets only among players still tied head-to-head. */
     public const TIEBREAK_HEAD_TO_HEAD = 'head_to_head';
 
     /** After league points: overall set difference, then point difference. */
@@ -67,18 +67,21 @@ class TournamentEvent extends Model
     public static function leagueTiebreakOptions(): array
     {
         return [
-            self::TIEBREAK_HEAD_TO_HEAD => 'Head-to-head, then set / point difference',
+            self::TIEBREAK_HEAD_TO_HEAD => 'Head-to-head, then sets among still-tied players',
             self::TIEBREAK_SET_THEN_POINT => 'Overall set difference, then point difference',
         ];
     }
 
     public function leagueTiebreak(): string
     {
-        $value = (string) ($this->league_tiebreak ?: self::TIEBREAK_SET_THEN_POINT);
+        $fallback = $this->isCompleteLeague()
+            ? self::TIEBREAK_HEAD_TO_HEAD
+            : self::TIEBREAK_SET_THEN_POINT;
+        $value = (string) ($this->league_tiebreak ?: $fallback);
 
         return array_key_exists($value, self::leagueTiebreakOptions())
             ? $value
-            : self::TIEBREAK_SET_THEN_POINT;
+            : $fallback;
     }
 
     public function leagueTiebreakLabel(): string

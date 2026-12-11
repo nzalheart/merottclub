@@ -147,6 +147,7 @@ class TournamentManagerScoringTest extends TestCase
             'format' => TournamentEvent::FORMAT_LEAGUE,
             'best_of_mode' => TournamentEvent::BEST_OF_FIXED,
             'best_of' => 3,
+            'league_tiebreak' => TournamentEvent::TIEBREAK_SET_THEN_POINT,
         ]);
         $service->addEventParticipants($event, $manager, [$a->id, $b->id, $c->id, $d->id]);
         $service->startEvent($event->fresh(), $manager);
@@ -254,6 +255,82 @@ class TournamentManagerScoringTest extends TestCase
         $rows = $service->standings($event->fresh())[0]['rows'];
         $this->assertSame($a->id, $rows[0]['user']->id);
         $this->assertSame($b->id, $rows[1]['user']->id);
+    }
+
+    public function test_super_league_defaults_to_head_to_head_and_uses_sets_only_inside_a_circular_tie(): void
+    {
+        $manager = User::factory()->manager()->create();
+        [$a, $b, $c, $d, $e] = User::factory()->member()->count(5)->create();
+        $service = app(TournamentService::class);
+
+        $tournament = $service->createTournament($manager, [
+            'name' => 'Super League Tie',
+            'visibility' => Tournament::VISIBILITY_PUBLIC,
+        ]);
+        $event = $service->createEvent($tournament, $manager, [
+            'name' => 'Super League',
+            'format' => TournamentEvent::FORMAT_LEAGUE,
+            'best_of_mode' => TournamentEvent::BEST_OF_FIXED,
+            'best_of' => 3,
+        ]);
+        $this->assertSame(TournamentEvent::TIEBREAK_HEAD_TO_HEAD, $event->league_tiebreak);
+
+        $service->addEventParticipants($event, $manager, [$a->id, $b->id, $c->id, $d->id, $e->id]);
+        $service->startEvent($event->fresh(), $manager);
+
+        $score = function (int $winnerId, int $loserId, array $sets) use ($event, $service, $manager) {
+            $match = $event->fresh()->matches()
+                ->where(function ($q) use ($winnerId, $loserId) {
+                    $q->where(fn ($q2) => $q2->where('player1_id', $winnerId)->where('player2_id', $loserId))
+                        ->orWhere(fn ($q2) => $q2->where('player1_id', $loserId)->where('player2_id', $winnerId));
+                })
+                ->firstOrFail();
+
+            $payload = $match->player1_id === $winnerId
+                ? $sets
+                : array_map(fn ($set) => [
+                    'side1_score' => $set['side2_score'],
+                    'side2_score' => $set['side1_score'],
+                ], $sets);
+
+            $service->saveMatchScores($match, $manager, $payload);
+        };
+
+        $straight = [
+            ['side1_score' => 11, 'side2_score' => 0],
+            ['side1_score' => 11, 'side2_score' => 0],
+        ];
+        $split = [
+            ['side1_score' => 11, 'side2_score' => 9],
+            ['side1_score' => 8, 'side2_score' => 11],
+            ['side1_score' => 11, 'side2_score' => 7],
+        ];
+
+        // A, B, C each take one win inside a circle, so head-to-head points do not separate them.
+        // Mutual sets: A +1, B 0, C -1. B's results against D/E give B the best overall set difference.
+        $score($a->id, $b->id, $straight);
+        $score($b->id, $c->id, $straight);
+        $score($c->id, $a->id, $split);
+        $score($a->id, $d->id, $split);
+        $score($a->id, $e->id, $split);
+        $score($b->id, $d->id, $straight);
+        $score($b->id, $e->id, $straight);
+        $score($c->id, $d->id, $straight);
+        $score($c->id, $e->id, $straight);
+        $score($d->id, $e->id, $straight);
+
+        $rows = $service->standings($event->fresh())[0]['rows'];
+        $this->assertSame([$a->id, $b->id, $c->id], [
+            $rows[0]['user']->id,
+            $rows[1]['user']->id,
+            $rows[2]['user']->id,
+        ]);
+        $this->assertSame(6, $rows[0]['points']);
+        $this->assertGreaterThan($rows[0]['set_diff'], $rows[1]['set_diff']);
+
+        $event->update(['league_tiebreak' => TournamentEvent::TIEBREAK_SET_THEN_POINT]);
+        $rows = $service->standings($event->fresh())[0]['rows'];
+        $this->assertSame($b->id, $rows[0]['user']->id);
     }
 
     public function test_scores_can_be_saved_on_later_round_while_earlier_round_incomplete(): void

@@ -55,7 +55,6 @@ class GuestResource extends Resource
                             ->maxLength(255),
                         Forms\Components\TextInput::make('email')
                             ->email()
-                            ->required()
                             ->unique(User::class, 'email', ignoreRecord: true)
                             ->maxLength(255),
                         Forms\Components\TextInput::make('phone')
@@ -94,6 +93,7 @@ class GuestResource extends Resource
                     ->searchable()
                     ->sortable(),
                 Tables\Columns\TextColumn::make('email')
+                    ->placeholder('—')
                     ->searchable(),
                 Tables\Columns\TextColumn::make('phone')
                     ->placeholder('—')

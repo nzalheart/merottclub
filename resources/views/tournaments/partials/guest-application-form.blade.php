@@ -36,8 +36,8 @@
                 @error('name')<p class="text-xs text-primary mt-1">{{ $message }}</p>@enderror
             </div>
             <div>
-                <label class="block text-xs font-semibold text-muted mb-1">Email</label>
-                <input type="email" name="email" value="{{ old('email') }}" required maxlength="255"
+                <label class="block text-xs font-semibold text-muted mb-1">Email <span class="font-normal">(optional)</span></label>
+                <input type="email" name="email" value="{{ old('email') }}" maxlength="255"
                        class="w-full rounded-xl border border-theme px-3 py-2 text-sm">
                 @error('email')<p class="text-xs text-primary mt-1">{{ $message }}</p>@enderror
             </div>

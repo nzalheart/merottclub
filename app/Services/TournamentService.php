@@ -270,6 +270,11 @@ class TournamentService
             ? null
             : $this->normalizePoolSizes($data['pool_sizes'] ?? null, $poolCount);
 
+        $tiebreak = $data['league_tiebreak'] ?? null;
+        if (($tiebreak === null || $tiebreak === '') && $format === TournamentEvent::FORMAT_LEAGUE) {
+            $tiebreak = TournamentEvent::TIEBREAK_HEAD_TO_HEAD;
+        }
+
         return $tournament->events()->create([
             'name' => $data['name'],
             'format' => $format,
@@ -279,7 +284,7 @@ class TournamentService
             'pool_count' => $poolCount,
             'pool_sizes' => $poolSizes,
             'advance_per_pool' => max(1, (int) ($data['advance_per_pool'] ?? 2)),
-            'league_tiebreak' => $this->normalizeLeagueTiebreak($data['league_tiebreak'] ?? null),
+            'league_tiebreak' => $this->normalizeLeagueTiebreak($tiebreak),
             'status' => TournamentEvent::STATUS_REGISTERING,
             'sort_order' => (int) ($tournament->events()->max('sort_order') ?? 0) + 1,
         ]);
@@ -380,7 +385,7 @@ class TournamentService
      * Public self-application ($actor null) is limited to events still registering.
      * Managers/admins may add guests to any event on the tournament.
      *
-     * @param  array{name:string,email:string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $guestData
+     * @param  array{name:string,email?:?string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $guestData
      * @param  list<int>  $eventIds
      */
     public function registerGuest(Tournament $tournament, array $guestData, array $eventIds, ?User $actor = null): User
@@ -447,12 +452,16 @@ class TournamentService
     }
 
     /**
-     * @param  array{name:string,email:string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $guestData
+     * @param  array{name:string,email?:?string,phone?:?string,gender:string,date_of_birth?:?string,team?:?string,address?:?string}  $guestData
      */
     protected function resolveOrCreateGuest(array $guestData): User
     {
-        $email = strtolower(trim($guestData['email']));
-        $existing = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
+        // Email is optional. Without one there is nothing to match on, so a new guest is created.
+        $email = strtolower(trim((string) ($guestData['email'] ?? '')));
+        $email = $email === '' ? null : $email;
+        $existing = $email === null
+            ? null
+            : User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
 
         if ($existing) {
             if (! $existing->isGuest()) {
@@ -1010,7 +1019,9 @@ class TournamentService
     }
 
     /**
-     * Mini-table among players tied on league points, using only matches between them.
+     * Players tied on league points. Head-to-head wins order the group.
+     * Set and point counts are taken only from matches inside a subgroup that
+     * is still tied head-to-head (a circular triple tie, for example).
      *
      * @param  list<array<string, mixed>>  $tiedRows
      * @param  \Illuminate\Support\Collection<int, TournamentMatch>  $poolMatches
@@ -1018,6 +1029,20 @@ class TournamentService
      */
     protected function sortTiedPlayersByHeadToHead(array $tiedRows, $poolMatches): array
     {
+        return $this->rankHeadToHeadGroup($tiedRows, $poolMatches);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $tiedRows
+     * @param  \Illuminate\Support\Collection<int, TournamentMatch>  $poolMatches
+     * @return list<array<string, mixed>>
+     */
+    protected function rankHeadToHeadGroup(array $tiedRows, $poolMatches): array
+    {
+        if (count($tiedRows) <= 1) {
+            return array_values($tiedRows);
+        }
+
         $ids = collect($tiedRows)->map(fn ($row) => (int) ($row['user_id'] ?? $row['user']->id))->all();
         $idSet = array_fill_keys($ids, true);
 
@@ -1028,6 +1053,7 @@ class TournamentService
                 'row' => $row,
                 'h2h_points' => 0,
                 'h2h_set_diff' => 0,
+                'h2h_sets_for' => 0,
                 'h2h_point_diff' => 0,
             ];
         }
@@ -1050,6 +1076,8 @@ class TournamentService
                 $pa += (int) ($set['side2_score'] ?? 0);
             }
 
+            $mini[$p1]['h2h_sets_for'] += $s1;
+            $mini[$p2]['h2h_sets_for'] += $s2;
             $mini[$p1]['h2h_set_diff'] += $s1 - $s2;
             $mini[$p2]['h2h_set_diff'] += $s2 - $s1;
             $mini[$p1]['h2h_point_diff'] += $pf - $pa;
@@ -1062,27 +1090,35 @@ class TournamentService
             }
         }
 
-        return collect($mini)->sort(function ($a, $b) {
-            return [
-                $b['h2h_points'],
-                $b['h2h_set_diff'],
-                $b['h2h_point_diff'],
-                $b['row']['set_diff'],
-                $b['row']['point_diff'],
-                $b['row']['points_for'],
-                $b['row']['wins'],
-                $b['row']['user_id'] ?? 0,
-            ] <=> [
-                $a['h2h_points'],
-                $a['h2h_set_diff'],
-                $a['h2h_point_diff'],
-                $a['row']['set_diff'],
-                $a['row']['point_diff'],
-                $a['row']['points_for'],
-                $a['row']['wins'],
-                $a['row']['user_id'] ?? 0,
-            ];
-        })->map(fn ($item) => $item['row'])->values()->all();
+        $distinctHeadToHeadPoints = array_unique(array_column($mini, 'h2h_points'));
+        if (count($distinctHeadToHeadPoints) === 1) {
+            return collect($mini)->sort(function ($a, $b) {
+                return [
+                    $b['h2h_set_diff'],
+                    $b['h2h_sets_for'],
+                    $b['h2h_point_diff'],
+                    $b['row']['user_id'] ?? 0,
+                ] <=> [
+                    $a['h2h_set_diff'],
+                    $a['h2h_sets_for'],
+                    $a['h2h_point_diff'],
+                    $a['row']['user_id'] ?? 0,
+                ];
+            })->map(fn ($item) => $item['row'])->values()->all();
+        }
+
+        $ordered = [];
+        foreach (collect($mini)->groupBy('h2h_points')->sortKeysDesc() as $group) {
+            $rows = $group->map(fn ($item) => $item['row'])->values()->all();
+            if (count($rows) === 1) {
+                $ordered[] = $rows[0];
+                continue;
+            }
+
+            $ordered = array_merge($ordered, $this->rankHeadToHeadGroup($rows, $poolMatches));
+        }
+
+        return $ordered;
     }
 
     protected function normalizeLeagueTiebreak(?string $value): string

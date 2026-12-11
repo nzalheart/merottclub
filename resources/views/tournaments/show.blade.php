@@ -6,7 +6,7 @@
 @php
     $eventFormHadErrors = $errors->hasAny(['name', 'format', 'best_of', 'best_of_mode', 'pool_count', 'advance_per_pool', 'league_tiebreak'])
         && old('format') !== null;
-    $guestFormHadErrors = old('email') !== null
+    $guestFormHadErrors = old('gender') !== null
         && $errors->hasAny(['name', 'email', 'phone', 'gender', 'date_of_birth', 'team', 'address', 'event_ids', 'event_ids.*', 'tournament']);
     $hasOpenEvents = $tournament->events->contains(fn ($event) => $event->isRegistering());
     $hasAnyEvents = $tournament->events->isNotEmpty();
@@ -167,7 +167,20 @@
             <div class="absolute inset-0 bg-slate-900/40" @click="eventModalOpen = false"></div>
             <div class="relative w-full sm:max-w-lg max-h-[92vh] overflow-y-auto surface-card rounded-t-2xl sm:rounded-2xl p-4 sm:p-5 space-y-3 shadow-xl"
                  @click.stop
-                 x-data="{ format: '{{ old('format', 'knockout') }}', mode: '{{ old('best_of_mode', 'fixed') }}' }">
+                 x-data="{
+                    format: @js(old('format', 'knockout')),
+                    mode: @js(old('best_of_mode', 'fixed')),
+                    leagueTiebreak: @js(old('league_tiebreak', old('format') === 'league' ? 'head_to_head' : 'set_then_point')),
+                    tiebreakTouched: @js(old('league_tiebreak') !== null),
+                    init() {
+                        this.$watch('format', (value) => {
+                            if (this.tiebreakTouched) {
+                                return;
+                            }
+                            this.leagueTiebreak = value === 'league' ? 'head_to_head' : 'set_then_point';
+                        });
+                    },
+                 }">
                 <div class="flex items-start justify-between gap-3">
                     <h4 id="add-event-title" class="font-heading font-semibold text-ink">Add event</h4>
                     <button type="button"
@@ -212,10 +225,12 @@
                     </template>
                     <div x-show="format === 'league' || format === 'league_knockout'" x-cloak>
                         <label class="block text-xs font-semibold text-muted mb-1">Tiebreak (equal points)</label>
-                        <select name="league_tiebreak" class="w-full rounded-xl border border-theme px-3 py-2 text-sm">
-                            <option value="head_to_head" @selected(old('league_tiebreak', 'set_then_point') === 'head_to_head')">Head-to-head, then set / point difference</option>
-                            <option value="set_then_point" @selected(old('league_tiebreak', 'set_then_point') === 'set_then_point')">Overall set difference, then point difference</option>
+                        <select name="league_tiebreak" x-model="leagueTiebreak" @change="tiebreakTouched = true" class="w-full rounded-xl border border-theme px-3 py-2 text-sm">
+                            @foreach(\App\Models\TournamentEvent::leagueTiebreakOptions() as $value => $label)
+                                <option value="{{ $value }}">{{ $label }}</option>
+                            @endforeach
                         </select>
+                        <p class="mt-1 text-[11px] text-muted" x-show="leagueTiebreak === 'head_to_head'" x-cloak>Head-to-head orders players on equal points. Set counts are used only when those players are still tied head-to-head.</p>
                     </div>
                     <p class="text-[11px] text-muted -mt-1" x-show="format === 'league'" x-cloak>Complete league is everyone vs everyone — no pools.</p>
                     <p class="text-[11px] text-muted -mt-1" x-show="format === 'knockout'" x-cloak>Optional seeding pools can be set later in the fixture editor to spread similar-caliber players.</p>
